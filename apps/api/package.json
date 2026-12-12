@@ -7,18 +7,22 @@
     "build": "pnpm prisma:generate && tsc -p tsconfig.json",
     "typecheck": "pnpm prisma:generate && tsc --noEmit",
     "test": "vitest run src --exclude \"**/*.integration.test.ts\"",
-    "test:integration": "pnpm prisma:generate && node --env-file-if-exists=../../.env node_modules/vitest/vitest.mjs run src/app/server.integration.test.ts",
+    "test:integration": "pnpm prisma:generate && node --env-file-if-exists=../../.env node_modules/vitest/vitest.mjs run .integration.test.ts --exclude \"**/dist/**\"",
+    "db:migrate": "node --env-file-if-exists=../../.env node_modules/prisma/build/index.js migrate deploy",
+    "db:seed": "tsx --env-file-if-exists=../../.env src/modules/directories/seed.ts",
+    "admin:create": "tsx --env-file-if-exists=../../.env src/modules/users/bootstrap.ts",
     "prisma:generate": "prisma generate"
   },
   "dependencies": {
+    "@prisma/client": "6.19.3",
     "fastify": "5.12.9",
-    "@prisma/client": "6.19.3"
+    "zod": "4.6.6"
   },
   "devDependencies": {
     "@types/node": "24.19.5",
+    "prisma": "6.19.3",
     "tsx": "4.23.15",
-    "vitest": "4.1.12",
     "typescript": "5.9.3",
-    "prisma": "6.19.3"
+    "vitest": "4.1.12"
   }
 }

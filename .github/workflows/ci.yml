@@ -23,6 +23,7 @@ jobs:
     env:
       DATABASE_URL: postgresql://bobik_ci:bobik_disposable_ci@127.0.0.1:5432/bobik_ci
       TEST_DATABASE_URL: postgresql://bobik_ci:bobik_disposable_ci@127.0.0.1:5432/bobik_ci
+      TEST_RUNTIME_DATABASE_URL: postgresql://bobik_runtime:bobik_disposable_runtime@127.0.0.1:5432/bobik_ci
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -34,7 +35,16 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
+      - run: pnpm --filter @bobik/api db:migrate
+      - run: |
+          docker exec "${{ job.services.db.id }}" psql -U bobik_ci -d bobik_ci -v ON_ERROR_STOP=1 -c "CREATE ROLE bobik_runtime LOGIN PASSWORD 'bobik_disposable_runtime'"
+          docker exec -i "${{ job.services.db.id }}" psql -U bobik_ci -d bobik_ci -v ON_ERROR_STOP=1 -v runtime_role=bobik_runtime < apps/api/prisma/runtime-grants.sql
       - run: pnpm test:integration
       - run: pnpm build
       - run: pnpm exec playwright install --with-deps chromium
-      - run: pnpm test:e2e
+      - run: |
+          export E2E_ADMIN_LOGIN=bobik_ci_admin
+          export E2E_ADMIN_PASSWORD="$(pnpm --silent --filter @bobik/api admin:create "$E2E_ADMIN_LOGIN" 'Тестовый администратор' | sed -n 's/^Временный пароль: //p')"
+          test -n "$E2E_ADMIN_PASSWORD"
+          export DATABASE_URL="$TEST_RUNTIME_DATABASE_URL"
+          pnpm test:e2e

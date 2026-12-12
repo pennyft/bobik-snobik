@@ -1,8 +1,15 @@
-import Fastify from 'fastify';
-export function buildServer(database?: {
-  check: () => Promise<unknown>;
-  close: () => Promise<void>;
-}) {
+import Fastify, { LogController } from 'fastify';
+import type { PrismaClient } from '@prisma/client';
+import { registerM1 } from './m1.js';
+import type { AuthConfig } from '../modules/auth/session.js';
+
+export function buildServer(
+  database?: {
+    check: () => Promise<unknown>;
+    close: () => Promise<void>;
+  },
+  application?: { prisma: PrismaClient; auth: AuthConfig },
+) {
   const app = Fastify({
     logger: {
       redact: [
@@ -12,7 +19,28 @@ export function buildServer(database?: {
       ],
     },
     bodyLimit: 256 * 1024,
+    logController: new LogController({ disableRequestLogging: true }),
   });
+  app.addHook('onRequest', async (_request, reply) => {
+    reply.header('X-Content-Type-Options', 'nosniff');
+    reply.header('X-Frame-Options', 'DENY');
+    reply.header(
+      'Content-Security-Policy',
+      "default-src 'none'; frame-ancestors 'none'",
+    );
+  });
+  app.addHook('onResponse', async (request, reply) => {
+    request.log.info(
+      {
+        method: request.method,
+        route: request.routeOptions.url,
+        status: reply.statusCode,
+        durationMs: reply.elapsedTime,
+      },
+      'Запрос завершён',
+    );
+  });
+  if (application) registerM1(app, application.prisma, application.auth);
   if (database) app.addHook('onClose', database.close);
   app.get('/health/live', async () => ({ status: 'ok' }));
   app.get('/health/ready', async (_request, reply) => {

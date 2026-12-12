@@ -2,10 +2,33 @@ import { PrismaClient } from '@prisma/client';
 import { buildServer } from './app/server.js';
 
 const prisma = process.env.DATABASE_URL ? new PrismaClient() : undefined;
+const production = process.env.NODE_ENV === 'production';
+const origin = process.env.APP_ORIGIN || undefined;
+if (
+  production &&
+  (!origin ||
+    !origin.startsWith('https://') ||
+    new URL(origin).origin !== origin)
+) {
+  throw new Error('APP_ORIGIN must be the canonical HTTPS origin');
+}
 const app = buildServer(
   prisma && {
     check: () => prisma.$queryRaw`SELECT 1`,
     close: () => prisma.$disconnect(),
+  },
+  prisma && {
+    prisma,
+    auth: {
+      origins: origin
+        ? [origin]
+        : [
+            'http://127.0.0.1:5173',
+            'http://localhost:5173',
+            'http://127.0.0.1:4173',
+          ],
+      secureCookies: true,
+    },
   },
 );
 const port = Number(process.env.PORT ?? '3001');

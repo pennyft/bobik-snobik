@@ -6,3 +6,377 @@ datasource db {
   provider = "postgresql"
   url      = env("DATABASE_URL")
 }
+
+enum RoleCode {
+  P
+  S
+  B
+  A
+}
+
+enum BatchKind {
+  RAW
+  PRODUCT
+}
+
+enum OperationKind {
+  RECEIPT
+  PRODUCTION
+  SHIPMENT
+  WRITE_OFF
+  CORRECTION
+}
+
+model User {
+  id                 String               @id @default(uuid()) @db.Uuid
+  loginNormalized    String               @unique @map("login_normalized")
+  displayName        String               @map("display_name")
+  passwordHash       String               @map("password_hash")
+  active             Boolean              @default(true)
+  mustChangePassword Boolean              @default(true) @map("must_change_password")
+  createdAt          DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+  roles              UserRole[]
+  sessions           Session[]
+  operations         Operation[]
+  audits             AuditLog[]
+  keys               IdempotencyKey[]
+  subscriptions      PushSubscription[]
+  outbox             NotificationOutbox[]
+
+  @@map("users")
+}
+
+model Role {
+  id    String     @id @default(uuid()) @db.Uuid
+  code  RoleCode   @unique
+  users UserRole[]
+
+  @@map("roles")
+}
+
+model UserRole {
+  userId String @map("user_id") @db.Uuid
+  user   User   @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  roleId String @map("role_id") @db.Uuid
+  role   Role   @relation(fields: [roleId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([userId, roleId])
+  @@index([roleId])
+  @@map("user_roles")
+}
+
+model Session {
+  id         String    @id @default(uuid()) @db.Uuid
+  userId     String    @map("user_id") @db.Uuid
+  user       User      @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  tokenHash  String    @unique @map("token_hash")
+  csrfToken  String    @map("csrf_token")
+  expiresAt  DateTime  @map("expires_at") @db.Timestamptz(3)
+  lastSeenAt DateTime  @default(now()) @map("last_seen_at") @db.Timestamptz(3)
+  revokedAt  DateTime? @map("revoked_at") @db.Timestamptz(3)
+
+  @@index([expiresAt])
+  @@index([userId, revokedAt])
+  @@map("sessions")
+}
+
+model MaterialType {
+  id             String   @id @default(uuid()) @db.Uuid
+  name           String
+  nameNormalized String   @unique @map("name_normalized")
+  active         Boolean  @default(true)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  batches        Batch[]
+
+  @@map("material_types")
+}
+
+model ProductType {
+  id             String   @id @default(uuid()) @db.Uuid
+  name           String
+  nameNormalized String   @unique @map("name_normalized")
+  active         Boolean  @default(true)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  batches        Batch[]
+
+  @@map("product_types")
+}
+
+model Supplier {
+  id             String    @id @default(uuid()) @db.Uuid
+  name           String
+  nameNormalized String    @unique @map("name_normalized")
+  active         Boolean   @default(true)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  receipts       Receipt[]
+
+  @@map("suppliers")
+}
+
+model Customer {
+  id             String     @id @default(uuid()) @db.Uuid
+  name           String
+  nameNormalized String     @unique @map("name_normalized")
+  active         Boolean    @default(true)
+  createdAt      DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  shipments      Shipment[]
+
+  @@map("customers")
+}
+
+model Batch {
+  id             String            @id @default(uuid()) @db.Uuid
+  kind           BatchKind
+  number         String            @unique
+  materialTypeId String?           @map("material_type_id") @db.Uuid
+  materialType   MaterialType?     @relation(fields: [materialTypeId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  productTypeId  String?           @map("product_type_id") @db.Uuid
+  productType    ProductType?      @relation(fields: [productTypeId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  effectiveDate  DateTime          @map("effective_date") @db.Date
+  createdAt      DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  receipt        Receipt?
+  inputs         ProductionInput[]
+  outputs        ProductionOutput?
+  shipmentItems  ShipmentItem[]
+  writeOffs      WriteOff[]
+  movements      StockMovement[]
+  balance        StockBalance?
+
+  @@index([kind, number])
+  @@index([materialTypeId])
+  @@index([productTypeId])
+  @@map("batches")
+}
+
+model Operation {
+  id            String               @id @default(uuid()) @db.Uuid
+  kind          OperationKind
+  actorId       String               @map("actor_id") @db.Uuid
+  actor         User                 @relation(fields: [actorId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  effectiveDate DateTime             @map("effective_date") @db.Date
+  createdAt     DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+  receipt       Receipt?
+  production    ProductionRun?
+  shipment      Shipment?
+  writeOff      WriteOff?
+  movements     StockMovement[]
+  outbox        NotificationOutbox[]
+  correction    Correction?          @relation("storno")
+  reversedBy    Correction?          @relation("original")
+  replacements  Correction[]         @relation("replacement")
+
+  @@index([effectiveDate, kind])
+  @@index([actorId])
+  @@map("operations")
+}
+
+model Receipt {
+  operationId      String    @id @map("operation_id") @db.Uuid
+  operation        Operation @relation(fields: [operationId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  batchId          String    @unique @map("batch_id") @db.Uuid
+  batch            Batch     @relation(fields: [batchId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  supplierId       String    @map("supplier_id") @db.Uuid
+  supplier         Supplier  @relation(fields: [supplierId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  weight           Decimal   @db.Decimal(15, 3)
+  supplierSnapshot String    @map("supplier_snapshot")
+  materialSnapshot String    @map("material_snapshot")
+  batchSnapshot    String    @map("batch_snapshot")
+
+  @@index([supplierId])
+  @@map("receipts")
+}
+
+model ProductionRun {
+  operationId String             @id @map("operation_id") @db.Uuid
+  operation   Operation          @relation(fields: [operationId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  number      String             @unique
+  inputs      ProductionInput[]
+  outputs     ProductionOutput[]
+
+  @@map("production_runs")
+}
+
+model ProductionInput {
+  id            String        @id @default(uuid()) @db.Uuid
+  runId         String        @map("run_id") @db.Uuid
+  run           ProductionRun @relation(fields: [runId], references: [operationId], onDelete: Restrict, onUpdate: Restrict)
+  batchId       String        @map("batch_id") @db.Uuid
+  batch         Batch         @relation(fields: [batchId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  weight        Decimal       @db.Decimal(15, 3)
+  batchSnapshot String        @map("batch_snapshot")
+
+  @@unique([runId, batchId])
+  @@index([batchId])
+  @@map("production_inputs")
+}
+
+model ProductionOutput {
+  id              String        @id @default(uuid()) @db.Uuid
+  runId           String        @map("run_id") @db.Uuid
+  run             ProductionRun @relation(fields: [runId], references: [operationId], onDelete: Restrict, onUpdate: Restrict)
+  batchId         String        @unique @map("batch_id") @db.Uuid
+  batch           Batch         @relation(fields: [batchId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  weight          Decimal       @db.Decimal(15, 3)
+  batchSnapshot   String        @map("batch_snapshot")
+  productSnapshot String        @map("product_snapshot")
+
+  @@index([runId])
+  @@map("production_outputs")
+}
+
+model Shipment {
+  operationId      String         @id @map("operation_id") @db.Uuid
+  operation        Operation      @relation(fields: [operationId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  number           String         @unique
+  customerId       String         @map("customer_id") @db.Uuid
+  customer         Customer       @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  customerSnapshot String         @map("customer_snapshot")
+  items            ShipmentItem[]
+
+  @@index([customerId])
+  @@map("shipments")
+}
+
+model ShipmentItem {
+  id              String   @id @default(uuid()) @db.Uuid
+  shipmentId      String   @map("shipment_id") @db.Uuid
+  shipment        Shipment @relation(fields: [shipmentId], references: [operationId], onDelete: Restrict, onUpdate: Restrict)
+  batchId         String   @map("batch_id") @db.Uuid
+  batch           Batch    @relation(fields: [batchId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  weight          Decimal  @db.Decimal(15, 3)
+  batchSnapshot   String   @map("batch_snapshot")
+  productSnapshot String   @map("product_snapshot")
+
+  @@unique([shipmentId, batchId])
+  @@index([batchId])
+  @@map("shipment_items")
+}
+
+model WriteOff {
+  operationId   String    @id @map("operation_id") @db.Uuid
+  operation     Operation @relation(fields: [operationId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  batchId       String    @map("batch_id") @db.Uuid
+  batch         Batch     @relation(fields: [batchId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  weight        Decimal   @db.Decimal(15, 3)
+  reason        String
+  batchSnapshot String    @map("batch_snapshot")
+
+  @@index([batchId])
+  @@map("write_offs")
+}
+
+model Correction {
+  operationId            String     @id @map("operation_id") @db.Uuid
+  operation              Operation  @relation("storno", fields: [operationId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  originalOperationId    String     @unique @map("original_operation_id") @db.Uuid
+  originalOperation      Operation  @relation("original", fields: [originalOperationId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  replacementOperationId String?    @map("replacement_operation_id") @db.Uuid
+  replacementOperation   Operation? @relation("replacement", fields: [replacementOperationId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  reason                 String
+
+  @@index([replacementOperationId])
+  @@map("corrections")
+}
+
+model StockMovement {
+  id            String    @id @default(uuid()) @db.Uuid
+  operationId   String    @map("operation_id") @db.Uuid
+  operation     Operation @relation(fields: [operationId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  batchId       String    @map("batch_id") @db.Uuid
+  batch         Batch     @relation(fields: [batchId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  delta         Decimal   @db.Decimal(15, 3)
+  effectiveDate DateTime  @map("effective_date") @db.Date
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([operationId])
+  @@index([batchId, effectiveDate, createdAt, id])
+  @@map("stock_movements")
+}
+
+model StockBalance {
+  batchId   String   @id @map("batch_id") @db.Uuid
+  batch     Batch    @relation(fields: [batchId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  quantity  Decimal  @db.Decimal(15, 3)
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@map("stock_balances")
+}
+
+model AuditLog {
+  id          String   @id @default(uuid()) @db.Uuid
+  actorId     String?  @map("actor_id") @db.Uuid
+  actor       User?    @relation(fields: [actorId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  action      String
+  entityType  String   @map("entity_type")
+  entityId    String?  @map("entity_id") @db.Uuid
+  requestId   String   @map("request_id")
+  safeDetails Json     @map("safe_details")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([actorId, createdAt])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+model IdempotencyKey {
+  id             String   @id @default(uuid()) @db.Uuid
+  userId         String   @map("user_id") @db.Uuid
+  user           User     @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  route          String
+  key            String   @db.Uuid
+  requestHash    String   @map("request_hash")
+  responseStatus Int?     @map("response_status")
+  responseBody   Json?    @map("response_body")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([userId, route, key])
+  @@map("idempotency_keys")
+}
+
+model PushSubscription {
+  id         String                 @id @default(uuid()) @db.Uuid
+  userId     String                 @map("user_id") @db.Uuid
+  user       User                   @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  endpoint   String                 @unique
+  p256dh     String
+  auth       String
+  active     Boolean                @default(true)
+  createdAt  DateTime               @default(now()) @map("created_at") @db.Timestamptz(3)
+  deliveries NotificationDelivery[]
+
+  @@index([userId])
+  @@map("push_subscriptions")
+}
+
+model NotificationOutbox {
+  id              String                 @id @default(uuid()) @db.Uuid
+  operationId     String                 @map("operation_id") @db.Uuid
+  operation       Operation              @relation(fields: [operationId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  recipientUserId String                 @map("recipient_user_id") @db.Uuid
+  recipientUser   User                   @relation(fields: [recipientUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  type            String
+  payload         Json
+  status          String
+  attempts        Int
+  nextAttemptAt   DateTime               @default(now()) @map("next_attempt_at") @db.Timestamptz(3)
+  deliveries      NotificationDelivery[]
+
+  @@unique([operationId, recipientUserId, type])
+  @@index([status, nextAttemptAt])
+  @@index([recipientUserId])
+  @@map("notification_outbox")
+}
+
+model NotificationDelivery {
+  id             String             @id @default(uuid()) @db.Uuid
+  outboxId       String             @map("outbox_id") @db.Uuid
+  outbox         NotificationOutbox @relation(fields: [outboxId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  subscriptionId String             @map("subscription_id") @db.Uuid
+  subscription   PushSubscription   @relation(fields: [subscriptionId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  status         String
+  attempts       Int
+
+  @@unique([outboxId, subscriptionId])
+  @@index([subscriptionId])
+  @@map("notification_deliveries")
+}
