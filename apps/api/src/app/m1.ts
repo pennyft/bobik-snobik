@@ -6,6 +6,7 @@ import { createAuth, type AuthConfig } from '../modules/auth/session.js';
 import { registerDirectories } from '../modules/directories/routes.js';
 import { registerUsers } from '../modules/users/routes.js';
 import { registerOpenApi } from './openapi.js';
+import { registerInventory } from '../modules/inventory/routes.js';
 
 export function registerM1(
   app: FastifyInstance,
@@ -23,6 +24,7 @@ export function registerM1(
       registerAuth(api, prisma, auth);
       registerUsers(api, prisma, auth);
       registerDirectories(api, prisma, auth);
+      registerInventory(api, prisma, auth);
     },
     { prefix: '/api/v1' },
   );

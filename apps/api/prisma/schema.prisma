@@ -330,6 +330,7 @@ model IdempotencyKey {
   createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
   @@unique([userId, route, key])
+  @@index([userId, key], map: "idempotency_user_key_lookup")
   @@map("idempotency_keys")
 }
 

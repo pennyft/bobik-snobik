@@ -2,6 +2,8 @@ name: CI
 
 on:
   pull_request:
+  push:
+    branches: [main]
 
 jobs:
   checks:
@@ -41,6 +43,7 @@ jobs:
           docker exec -i "${{ job.services.db.id }}" psql -U bobik_ci -d bobik_ci -v ON_ERROR_STOP=1 -v runtime_role=bobik_runtime < apps/api/prisma/runtime-grants.sql
       - run: pnpm test:integration
       - run: pnpm build
+      - run: pnpm --filter @bobik/api db:seed
       - run: pnpm exec playwright install --with-deps chromium
       - run: |
           export E2E_ADMIN_LOGIN=bobik_ci_admin

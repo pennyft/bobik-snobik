@@ -10,7 +10,7 @@ export const directories = {
 };
 type Directory = keyof typeof directories;
 
-function useList<T>(path: string) {
+export function useList<T>(path: string) {
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
   const [revision, setRevision] = useState(0);
@@ -21,7 +21,7 @@ function useList<T>(path: string) {
     setResult(undefined);
     setError('');
     const query = new URLSearchParams({ page: String(page), search });
-    void api<Page<T>>(`${path}?${query}`)
+    void api<Page<T>>(`${path}${path.includes('?') ? '&' : '?'}${query}`)
       .then((value) => {
         if (!ignore) setResult(value);
       })
@@ -43,7 +43,11 @@ function useList<T>(path: string) {
   };
 }
 
-function ListControls<T>({ list }: { list: ReturnType<typeof useList<T>> }) {
+export function ListControls<T>({
+  list,
+}: {
+  list: ReturnType<typeof useList<T>>;
+}) {
   const { result, error, page, setPage, search, setSearch, reload } = list;
   return (
     <>
@@ -73,6 +77,7 @@ function ListControls<T>({ list }: { list: ReturnType<typeof useList<T>> }) {
       {result && (page > 1 || page * result.pageSize < result.total) && (
         <div className="toolbar">
           <button
+            type="button"
             className="secondary"
             disabled={page === 1}
             onClick={() => setPage(page - 1)}
@@ -81,6 +86,7 @@ function ListControls<T>({ list }: { list: ReturnType<typeof useList<T>> }) {
           </button>
           <span>Страница {page}</span>
           <button
+            type="button"
             className="secondary"
             disabled={page * result.pageSize >= result.total}
             onClick={() => setPage(page + 1)}

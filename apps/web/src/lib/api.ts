@@ -18,6 +18,7 @@ export class RequestError extends Error {
   constructor(
     public status: number,
     message: string,
+    public code?: string,
   ) {
     super(message);
   }
@@ -27,6 +28,7 @@ export async function api<T>(
   path: string,
   method = 'GET',
   body?: object,
+  idempotencyKey?: string,
 ): Promise<T> {
   const headers = new Headers();
   if (method !== 'GET' && path !== '/auth/login') {
@@ -34,6 +36,7 @@ export async function api<T>(
     headers.set('X-CSRF-Token', result.csrfToken);
   }
   if (body) headers.set('Content-Type', 'application/json');
+  if (idempotencyKey) headers.set('Idempotency-Key', idempotencyKey);
   let response: Response;
   try {
     response = await fetch(`/api/v1${path}`, {
@@ -41,6 +44,7 @@ export async function api<T>(
       headers,
       cache: 'no-store',
       body: body && JSON.stringify(body),
+      signal: AbortSignal.timeout(15000),
     });
   } catch {
     throw new RequestError(0, 'Нет связи с сервером. Проверьте подключение.');
@@ -57,6 +61,7 @@ export async function api<T>(
     throw new RequestError(
       response.status,
       result?.error?.message ?? 'Сервис временно недоступен',
+      result?.error?.code,
     );
   }
   return response.status === 204 ? (undefined as T) : response.json();

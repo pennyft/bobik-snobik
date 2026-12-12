@@ -211,6 +211,16 @@ summary {
 .panel {
   overflow-wrap: anywhere;
 }
+.stock-list {
+  list-style: none;
+  padding: 0;
+}
+.stock-picker {
+  min-width: 0;
+}
+.stock-picker details {
+  margin-top: 4px;
+}
 @media (max-width: 767px) {
   .workspace {
     display: flex;

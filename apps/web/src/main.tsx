@@ -10,6 +10,14 @@ import {
 } from 'react-router';
 import { api, RequestError, type User } from './lib/api';
 import {
+  BatchDetail,
+  Batches,
+  InventoryState,
+  PendingInventory,
+  PostStock,
+  ProductionHistory,
+} from './features/inventory';
+import {
   directories,
   DirectoryScreen,
   UsersScreen,
@@ -129,6 +137,9 @@ function App() {
           (key === 'product-types' && account?.roles.includes('S'))),
   );
   const directoryPath = admin ? '/admin/directories' : '/directories';
+  const canPost = account?.roles.includes('P') ?? false;
+  const canReadProduction =
+    canPost || admin || (account?.roles.includes('B') ?? false);
   const profile = (
     <section className="panel">
       <h1>
@@ -157,161 +168,234 @@ function App() {
     </section>
   );
   return (
-    <div className="shell">
-      <header>
-        <img src="/icon-192.png" alt="" width="40" height="40" />
-        <div>
-          <strong>Бобик Снобик</strong>
-          <small>Производственный учёт</small>
-        </div>
-      </header>
-      <div className="workspace">
-        {account && !account.mustChangePassword && (
-          <nav aria-label="Разделы приложения">
-            <NavLink end to="/">
-              Главная
-            </NavLink>
-            {allowed.length > 0 && (
-              <NavLink to={directoryPath}>Справочники</NavLink>
-            )}
-            {admin && <NavLink to="/admin/users">Сотрудники</NavLink>}
-            <NavLink to="/profile">Профиль</NavLink>
-          </nav>
-        )}
-        <main>
-          {account === undefined ? (
-            <p role="status">Проверяем сеанс…</p>
-          ) : !account ? (
-            <Routes>
-              <Route
-                path="/"
-                element={
-                  <>
-                    <h1>Производственный учёт</h1>
-                    <Link className="button" to="/login">
-                      Войти
-                    </Link>
-                    <ConnectionStatus />
-                  </>
-                }
-              />
-              <Route
-                path="/login"
-                element={
-                  <section className="panel">
-                    <h1>Вход</h1>
-                    {checkError && (
-                      <p className="error" role="alert">
-                        {checkError}
-                      </p>
-                    )}
-                    <ActionForm
-                      label="Войти"
-                      action={async (values) => {
-                        const { user } = await api<{ user: User }>(
-                          '/auth/login',
-                          'POST',
-                          {
-                            login: field(values, 'login'),
-                            password: field(values, 'password'),
-                          },
-                        );
-                        setCheckError('');
-                        setAccount(user);
-                      }}
-                    >
-                      <label>
-                        Логин
-                        <input
-                          name="login"
-                          required
-                          maxLength={80}
-                          autoComplete="username"
-                        />
-                      </label>
-                      <Password name="password" label="Пароль" show />
-                    </ActionForm>
-                  </section>
-                }
-              />
-              <Route path="*" element={<Navigate to="/login" replace />} />
-            </Routes>
-          ) : account.mustChangePassword ? (
-            <Routes>
-              <Route path="/profile" element={profile} />
-              <Route path="*" element={<Navigate to="/profile" replace />} />
-            </Routes>
-          ) : (
-            <Routes>
-              <Route
-                path="/"
-                element={
-                  <>
-                    <h1>{account.displayName}</h1>
-                    <p>
-                      Роли:{' '}
-                      {account.roles.map((role) => labels[role]).join(', ')}
-                    </p>
-                    <ConnectionStatus />
-                  </>
-                }
-              />
-              <Route path="/login" element={<Navigate to="/" replace />} />
-              <Route path="/profile" element={profile} />
-              <Route
-                path="/admin/users"
-                element={
-                  admin ? (
-                    <UsersScreen
-                      accountChanged={async (id) => {
-                        if (id !== account.id) return;
-                        try {
-                          setAccount(await readAccount());
-                        } catch (reason) {
-                          if (
-                            reason instanceof RequestError &&
-                            reason.status === 401
-                          )
-                            setAccount(null);
-                          else throw reason;
-                        }
-                      }}
-                    />
-                  ) : (
-                    denied
-                  )
-                }
-              />
-              <Route
-                path="/admin/directories"
-                element={
-                  admin ? <DirectoryScreen allowed={allowed} manage /> : denied
-                }
-              />
-              <Route
-                path="/directories"
-                element={
-                  allowed.length ? (
-                    <DirectoryScreen allowed={allowed} manage={admin} />
-                  ) : (
-                    denied
-                  )
-                }
-              />
-              <Route
-                path="*"
-                element={
-                  <>
-                    <h1>Страница не найдена</h1>
-                    <Link to="/">На главную</Link>
-                  </>
-                }
-              />
-            </Routes>
+    <InventoryState key={account?.id}>
+      <div className="shell">
+        <header>
+          <img src="/icon-192.png" alt="" width="40" height="40" />
+          <div>
+            <strong>Бобик Снобик</strong>
+            <small>Производственный учёт</small>
+          </div>
+        </header>
+        <div className="workspace">
+          {account && !account.mustChangePassword && (
+            <nav aria-label="Разделы приложения">
+              <NavLink end to="/">
+                Главная
+              </NavLink>
+              {allowed.length > 0 && (
+                <NavLink to={directoryPath}>Справочники</NavLink>
+              )}
+              {admin && <NavLink to="/admin/users">Сотрудники</NavLink>}
+              {canReadProduction && <NavLink to="/raw-batches">Сырьё</NavLink>}
+              <NavLink to="/product-batches">Продукция</NavLink>
+              {canReadProduction && <NavLink to="/production">Выпуск</NavLink>}
+              <NavLink to="/profile">Профиль</NavLink>
+            </nav>
           )}
-        </main>
+          <main>
+            <PendingInventory />
+            {account === undefined ? (
+              <p role="status">Проверяем сеанс…</p>
+            ) : !account ? (
+              <Routes>
+                <Route
+                  path="/"
+                  element={
+                    <>
+                      <h1>Производственный учёт</h1>
+                      <Link className="button" to="/login">
+                        Войти
+                      </Link>
+                      <ConnectionStatus />
+                    </>
+                  }
+                />
+                <Route
+                  path="/login"
+                  element={
+                    <section className="panel">
+                      <h1>Вход</h1>
+                      {checkError && (
+                        <p className="error" role="alert">
+                          {checkError}
+                        </p>
+                      )}
+                      <ActionForm
+                        label="Войти"
+                        action={async (values) => {
+                          const { user } = await api<{ user: User }>(
+                            '/auth/login',
+                            'POST',
+                            {
+                              login: field(values, 'login'),
+                              password: field(values, 'password'),
+                            },
+                          );
+                          setCheckError('');
+                          setAccount(user);
+                        }}
+                      >
+                        <label>
+                          Логин
+                          <input
+                            name="login"
+                            required
+                            maxLength={80}
+                            autoComplete="username"
+                          />
+                        </label>
+                        <Password name="password" label="Пароль" show />
+                      </ActionForm>
+                    </section>
+                  }
+                />
+                <Route path="*" element={<Navigate to="/login" replace />} />
+              </Routes>
+            ) : account.mustChangePassword ? (
+              <Routes>
+                <Route path="/profile" element={profile} />
+                <Route path="*" element={<Navigate to="/profile" replace />} />
+              </Routes>
+            ) : (
+              <Routes>
+                <Route
+                  path="/"
+                  element={
+                    <>
+                      <h1>{account.displayName}</h1>
+                      <p>
+                        Роли:{' '}
+                        {account.roles.map((role) => labels[role]).join(', ')}
+                      </p>
+                      <ConnectionStatus />
+                    </>
+                  }
+                />
+                <Route path="/login" element={<Navigate to="/" replace />} />
+                <Route
+                  path="/raw-batches"
+                  element={
+                    canReadProduction ? (
+                      <Batches kind="RAW" canPost={canPost} />
+                    ) : (
+                      denied
+                    )
+                  }
+                />
+                <Route
+                  path="/raw-batches/new"
+                  element={
+                    canPost ? (
+                      <PostStock key="receipts" mode="receipts" />
+                    ) : (
+                      denied
+                    )
+                  }
+                />
+                <Route
+                  path="/raw-batches/:id"
+                  element={
+                    canReadProduction ? (
+                      <BatchDetail canPost={canPost} canReadProduction />
+                    ) : (
+                      denied
+                    )
+                  }
+                />
+                <Route
+                  path="/product-batches"
+                  element={<Batches kind="PRODUCT" canPost={canPost} />}
+                />
+                <Route
+                  path="/product-batches/:id"
+                  element={
+                    <BatchDetail
+                      canPost={canPost}
+                      canReadProduction={canReadProduction}
+                    />
+                  }
+                />
+                <Route
+                  path="/production"
+                  element={
+                    canReadProduction ? (
+                      <ProductionHistory canPost={canPost} />
+                    ) : (
+                      denied
+                    )
+                  }
+                />
+                <Route
+                  path="/production/new"
+                  element={
+                    canPost ? (
+                      <PostStock key="production" mode="production" />
+                    ) : (
+                      denied
+                    )
+                  }
+                />
+                <Route path="/profile" element={profile} />
+                <Route
+                  path="/admin/users"
+                  element={
+                    admin ? (
+                      <UsersScreen
+                        accountChanged={async (id) => {
+                          if (id !== account.id) return;
+                          try {
+                            setAccount(await readAccount());
+                          } catch (reason) {
+                            if (
+                              reason instanceof RequestError &&
+                              reason.status === 401
+                            )
+                              setAccount(null);
+                            else throw reason;
+                          }
+                        }}
+                      />
+                    ) : (
+                      denied
+                    )
+                  }
+                />
+                <Route
+                  path="/admin/directories"
+                  element={
+                    admin ? (
+                      <DirectoryScreen allowed={allowed} manage />
+                    ) : (
+                      denied
+                    )
+                  }
+                />
+                <Route
+                  path="/directories"
+                  element={
+                    allowed.length ? (
+                      <DirectoryScreen allowed={allowed} manage={admin} />
+                    ) : (
+                      denied
+                    )
+                  }
+                />
+                <Route
+                  path="*"
+                  element={
+                    <>
+                      <h1>Страница не найдена</h1>
+                      <Link to="/">На главную</Link>
+                    </>
+                  }
+                />
+              </Routes>
+            )}
+          </main>
+        </div>
       </div>
-    </div>
+    </InventoryState>
   );
 }
 const root = document.getElementById('root');

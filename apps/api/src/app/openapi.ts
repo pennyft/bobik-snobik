@@ -6,6 +6,7 @@ type Contract = {
   query?: z.ZodObject;
   params?: z.ZodObject;
   status?: number;
+  idempotent?: boolean;
   public?: boolean;
   response?: z.ZodType;
 };
@@ -101,6 +102,13 @@ export function registerOpenApi(app: FastifyInstance, secureCookies: boolean) {
         in: 'header',
         required: true,
         schema: json(z.url()),
+      });
+    if (info.idempotent)
+      parameters.push({
+        name: 'Idempotency-Key',
+        in: 'header',
+        required: true,
+        schema: json(z.uuid()),
       });
     const status = info.status ?? 200;
     (paths[path] ??= {})[method] = {

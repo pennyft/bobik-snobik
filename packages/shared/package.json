@@ -13,5 +13,11 @@
   "devDependencies": {
     "typescript": "5.9.3",
     "vitest": "4.1.12"
+  },
+  "exports": {
+    "./weight": {
+      "types": "./dist/schemas/weight.d.ts",
+      "import": "./dist/schemas/weight.js"
+    }
   }
 }

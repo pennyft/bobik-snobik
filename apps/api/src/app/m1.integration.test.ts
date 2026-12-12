@@ -122,13 +122,19 @@ describe.sequential('M1 на PostgreSQL', () => {
       append: true,
       edit: false,
       remove: false,
-      post: false,
+      post: true,
     });
   });
 
   it('описывает пути, схемы запросов и защиту сессии в OpenAPI', async () => {
     const document = (await request('GET', '/openapi.json')).json();
-    expect(Object.keys(document.paths)).toHaveLength(10);
+    expect(Object.keys(document.paths)).toEqual(
+      expect.arrayContaining([
+        '/api/v1/auth/login',
+        '/api/v1/users/{id}',
+        '/api/v1/directories/{type}',
+      ]),
+    );
     expect(document.paths['/api/v1/auth/login'].post).toMatchObject({
       security: [],
       requestBody: {

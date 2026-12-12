@@ -1,0 +1,308 @@
+import { Prisma, type PrismaClient, type RoleCode } from '@prisma/client';
+import { forbidden, missing } from '../../lib/http.js';
+import type { z } from 'zod';
+import type { batchQuery, batchStatus, datesQuery } from './contracts.js';
+
+const date = (value: Date) => value.toISOString().slice(0, 10);
+const fixed = (value: Prisma.Decimal) => value.toFixed(3);
+export const canReadProduction = (roles: RoleCode[]) =>
+  roles.some((role) => role !== 'S');
+const allowedKind = (roles: RoleCode[], requested?: 'RAW' | 'PRODUCT') => {
+  if (canReadProduction(roles)) return requested;
+  if (!roles.includes('S') || requested === 'RAW') throw forbidden();
+  return 'PRODUCT';
+};
+type Batch = {
+  id: string;
+  kind: 'RAW' | 'PRODUCT';
+  number: string;
+  name: string;
+  quantity: Prisma.Decimal;
+  status: z.infer<typeof batchStatus>;
+  effectiveDate: Date;
+};
+const summaries = Prisma.sql`
+  SELECT b.id, b.kind, b.number, b.effective_date AS "effectiveDate",
+    COALESCE(r.material_snapshot, po.product_snapshot, mt.name, pt.name) AS name,
+    sb.quantity,
+    CASE
+      WHEN b.kind = 'RAW' AND sb.quantity = 0 THEN 'CONSUMED'
+      WHEN b.kind = 'RAW' AND sb.quantity = r.weight THEN 'RECEIVED'
+      WHEN b.kind = 'RAW' THEN 'IN_PROGRESS'
+      WHEN sb.quantity > 0 THEN 'IN_STOCK'
+      ELSE 'DEPLETED'
+    END AS status
+  FROM batches b JOIN stock_balances sb ON sb.batch_id = b.id
+  LEFT JOIN receipts r ON r.batch_id = b.id
+  LEFT JOIN production_outputs po ON po.batch_id = b.id
+  LEFT JOIN material_types mt ON mt.id = b.material_type_id
+  LEFT JOIN product_types pt ON pt.id = b.product_type_id
+`;
+const present = (row: Batch) => ({
+  ...row,
+  quantity: fixed(row.quantity),
+  effectiveDate: date(row.effectiveDate),
+});
+type Page = { page: number; pageSize: number };
+const windowed = ({ page, pageSize }: Page) => ({
+  skip: (page - 1) * pageSize,
+  take: pageSize,
+});
+const result = <T>(items: T[], total: number, { page, pageSize }: Page) => ({
+  items,
+  total,
+  page,
+  pageSize,
+});
+type Dates = z.infer<typeof datesQuery>;
+const byDate = ({ dateFrom, dateTo }: Dates): Prisma.DateTimeFilter => ({
+  gte: dateFrom ? new Date(dateFrom) : undefined,
+  lte: dateTo ? new Date(dateTo) : undefined,
+});
+const scope = (kind?: 'RAW' | 'PRODUCT') =>
+  kind ? Prisma.sql`AND kind = ${kind}::"BatchKind"` : Prisma.empty;
+
+export async function listBatches(
+  db: PrismaClient,
+  roles: RoleCode[],
+  filter: z.infer<typeof batchQuery>,
+) {
+  const { search, sort, status, available } = filter;
+  const { skip, take } = windowed(filter);
+  const where = Prisma.sql`WHERE true ${scope(allowedKind(roles, filter.kind))}
+    ${status ? Prisma.sql`AND status = ${status}` : Prisma.empty}
+    ${available === 'true' ? Prisma.sql`AND quantity > 0` : available === 'false' ? Prisma.sql`AND quantity = 0` : Prisma.empty}
+    ${search ? Prisma.sql`AND (strpos(lower(number), lower(${search})) > 0 OR strpos(lower(name), lower(${search})) > 0)` : Prisma.empty}`;
+  const order = sort === 'desc' ? Prisma.sql`DESC` : Prisma.sql`ASC`;
+  const [rows, totals] = await db.$transaction(
+    [
+      db.$queryRaw<
+        Batch[]
+      >`SELECT * FROM (${summaries}) batch_summary ${where} ORDER BY number ${order} OFFSET ${skip} LIMIT ${take}`,
+      db.$queryRaw<
+        { total: number }[]
+      >`SELECT count(*)::int AS total FROM (${summaries}) batch_summary ${where}`,
+    ],
+    { isolationLevel: 'RepeatableRead' },
+  );
+  return result(rows.map(present), totals[0]?.total ?? 0, filter);
+}
+
+export async function batchDetail(
+  db: PrismaClient,
+  roles: RoleCode[],
+  id: string,
+) {
+  const kind = allowedKind(roles);
+  return db.$transaction(
+    async (tx) => {
+      const [row] = await tx.$queryRaw<
+        Batch[]
+      >`SELECT * FROM (${summaries}) batch_summary WHERE id = ${id}::uuid ${scope(kind)}`;
+      if (!row) throw missing();
+      if (!canReadProduction(roles)) return present(row);
+      const detail = await tx.batch.findUniqueOrThrow({
+        where: { id },
+        select: {
+          receipt: {
+            select: {
+              supplierSnapshot: true,
+              materialSnapshot: true,
+              weight: true,
+              operationId: true,
+            },
+          },
+          inputs: {
+            select: {
+              run: {
+                select: {
+                  outputs: { select: { batchId: true, batchSnapshot: true } },
+                },
+              },
+            },
+            orderBy: { run: { operation: { createdAt: 'asc' } } },
+          },
+          outputs: {
+            select: {
+              run: {
+                select: {
+                  inputs: {
+                    select: {
+                      batchId: true,
+                      batchSnapshot: true,
+                      weight: true,
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      });
+      return {
+        ...present(row),
+        receipt: detail.receipt && {
+          ...detail.receipt,
+          weight: fixed(detail.receipt.weight),
+        },
+        sources:
+          detail.outputs?.run.inputs.map((input) => ({
+            ...input,
+            weight: fixed(input.weight),
+          })) ?? [],
+        products: detail.inputs.flatMap((input) => input.run.outputs),
+      };
+    },
+    { isolationLevel: 'RepeatableRead' },
+  );
+}
+
+export async function batchHistory(
+  db: PrismaClient,
+  roles: RoleCode[],
+  id: string,
+  filter: Dates,
+) {
+  const kind = allowedKind(roles);
+  if (
+    !(await db.batch.findUnique({ where: { id, kind }, select: { id: true } }))
+  )
+    throw missing();
+  if (!canReadProduction(roles)) return result([], 0, filter);
+  const contains = filter.search
+    ? { contains: filter.search, mode: 'insensitive' as const }
+    : undefined;
+  const where: Prisma.StockMovementWhereInput = {
+    batchId: id,
+    effectiveDate: byDate(filter),
+    operation: {
+      kind: { in: ['RECEIPT', 'PRODUCTION'] },
+      OR: contains
+        ? [
+            { receipt: { batchSnapshot: contains } },
+            { production: { number: contains } },
+            { actor: { displayName: contains } },
+          ]
+        : undefined,
+    },
+  };
+  const [rows, total] = await db.$transaction(
+    [
+      db.stockMovement.findMany({
+        where,
+        ...windowed(filter),
+        orderBy: [
+          { effectiveDate: filter.sort },
+          { createdAt: filter.sort },
+          { id: filter.sort },
+        ],
+        include: {
+          operation: {
+            select: {
+              kind: true,
+              actor: { select: { displayName: true } },
+              receipt: { select: { batchSnapshot: true } },
+              production: { select: { number: true } },
+            },
+          },
+        },
+      }),
+      db.stockMovement.count({ where }),
+    ],
+    { isolationLevel: 'RepeatableRead' },
+  );
+  return result(
+    rows.map((row) => ({
+      id: row.id,
+      operationId: row.operationId,
+      kind: row.operation.kind,
+      delta: fixed(row.delta),
+      effectiveDate: date(row.effectiveDate),
+      createdAt: row.createdAt.toISOString(),
+      number:
+        row.operation.receipt?.batchSnapshot ??
+        row.operation.production?.number,
+      actor: row.operation.actor.displayName,
+    })),
+    total,
+    filter,
+  );
+}
+
+export async function listReceipts(db: PrismaClient, filter: Dates) {
+  const where: Prisma.ReceiptWhereInput = {
+    batchId: filter.batchId,
+    operation: { effectiveDate: byDate(filter) },
+    batchSnapshot: filter.search
+      ? { contains: filter.search, mode: 'insensitive' }
+      : undefined,
+  };
+  const [rows, total] = await db.$transaction(
+    [
+      db.receipt.findMany({
+        where,
+        ...windowed(filter),
+        orderBy: [
+          { operation: { effectiveDate: filter.sort } },
+          { operationId: filter.sort },
+        ],
+        include: { operation: { select: { effectiveDate: true } } },
+      }),
+      db.receipt.count({ where }),
+    ],
+    { isolationLevel: 'RepeatableRead' },
+  );
+  return result(
+    rows.map(({ operation, ...row }) => ({
+      ...row,
+      weight: fixed(row.weight),
+      effectiveDate: date(operation.effectiveDate),
+    })),
+    total,
+    filter,
+  );
+}
+
+export async function listProduction(db: PrismaClient, filter: Dates) {
+  const where: Prisma.ProductionRunWhereInput = {
+    operation: { effectiveDate: byDate(filter) },
+    OR: filter.batchId
+      ? [
+          { inputs: { some: { batchId: filter.batchId } } },
+          { outputs: { some: { batchId: filter.batchId } } },
+        ]
+      : undefined,
+    number: filter.search
+      ? { contains: filter.search, mode: 'insensitive' }
+      : undefined,
+  };
+  const [rows, total] = await db.$transaction(
+    [
+      db.productionRun.findMany({
+        where,
+        ...windowed(filter),
+        orderBy: [
+          { operation: { effectiveDate: filter.sort } },
+          { operationId: filter.sort },
+        ],
+        include: {
+          operation: { select: { effectiveDate: true } },
+          inputs: true,
+          outputs: true,
+        },
+      }),
+      db.productionRun.count({ where }),
+    ],
+    { isolationLevel: 'RepeatableRead' },
+  );
+  return result(
+    rows.map(({ operation, inputs, outputs, ...row }) => ({
+      ...row,
+      effectiveDate: date(operation.effectiveDate),
+      inputs: inputs.map((line) => ({ ...line, weight: fixed(line.weight) })),
+      outputs: outputs.map((line) => ({ ...line, weight: fixed(line.weight) })),
+    })),
+    total,
+    filter,
+  );
+}
