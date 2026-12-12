@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  pull_request:
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    services:
+      db:
+        image: postgres:17.12
+        env:
+          POSTGRES_USER: bobik_ci
+          POSTGRES_PASSWORD: bobik_disposable_ci
+          POSTGRES_DB: bobik_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U bobik_ci -d bobik_ci"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://bobik_ci:bobik_disposable_ci@127.0.0.1:5432/bobik_ci
+      TEST_DATABASE_URL: postgresql://bobik_ci:bobik_disposable_ci@127.0.0.1:5432/bobik_ci
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm test:integration
+      - run: pnpm build
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm test:e2e

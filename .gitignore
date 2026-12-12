@@ -1,0 +1,46 @@
+node_modules/
+dist/
+coverage/
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+.npmrc
+.pgpass
+pgpass.conf
+*.pem
+*.key
+*.p12
+*.pfx
+
+# PostgreSQL data and backups
+pgdata/
+pg-data/
+postgres-data/
+postgresql-data/
+PG_VERSION
+postmaster.pid
+postmaster.opts
+backups/
+*.backup
+*.dump
+*.sql.gz
+*.sql.zst
+*.dump.sql
+*.backup.sql
+
+# Logs, caches, and temporary files
+*.log
+.cache/
+.tmp/
+tmp/
+temp/
+*.tmp
+*.swp
+*.tsbuildinfo
+*~
+playwright-report/
+test-results/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,313 @@
+# Бобик Снобик — техническая спецификация v1.1
+
+Статус: базовая спецификация для реализации; открытые бизнес-вопросы отмечены явно. Язык интерфейса и документации — русский. Источник бизнес-требований: коммерческое предложение (разделы 2–9) и согласованные решения заказчика разработки. При конфликте новый согласованный формат PWA имеет приоритет над исходным APK. Не считать дополнительные технические предложения подтверждёнными заказчиком.
+
+## 1. Цель и границы
+Единая система количественного учёта сырья и готовой продукции от поставщика до получателя. До 20 сотрудников, один склад, несколько ролей на пользователя, доступ из любой точки. Адаптивное веб-приложение/PWA для Android, iOS и ПК; без магазинов приложений. Серверное размещение выбирается после разработки. Цель — отсутствие обязательных платных платформ, но домен, сеть, оборудование и сопровождение могут стоить денег.
+
+Изменение v1.1: гибридная PWA, локальный доступ при отключении WAN и офлайн-черновики без проведения операций.
+
+V1: авторизация, справочники, приём, выпуск, отгрузки, списания, корректировки, остатки, история партий, отчёты XLSX/PDF, аудит, PWA, офлайн-черновики, push, резервирование. Вне V1: инвентаризация, 1С, финансовый учёт, цены, несколько складов, штрихкоды, офлайн-проведение операций и автоматическая синхронизация записей, прогнозирование. Система не обнаруживает физическую пропажу без сверки.
+
+## 2. Дизайн-система
+Industrial Green, светлая тема. Минимализм, без декоративных градиентов, избыточных карточек и анимаций. CSS tokens:
+
+| Token | HEX | Назначение |
+|---|---|---|
+| primary | #166534 | основное действие |
+| primary-hover | #14532D | hover/pressed |
+| background | #F8FAFC | фон |
+| surface | #FFFFFF | панели |
+| text | #0F172A | основной текст |
+| muted | #64748B | вторичный текст |
+| border | #E2E8F0 | декоративные границы |
+| control-border | #64748B | границы интерактивных полей при необходимости |
+| success | #15803D | успех |
+| warning | #B45309 | предупреждение |
+| error | #DC2626 | ошибка |
+| info | #2563EB | информация |
+
+Inter с кириллицей, локально размещённые шрифты, fallback system-ui. Текст 14–16 px, заголовки 20–28 px; поля на мобильных не менее 16 px. Отступы 4/8/12/16/24/32; радиус 8–12; Lucide; зона нажатия ≥44×44 px. WCAG 2.2 AA как цель, проверить контраст, фокус, клавиатуру, screen reader; статус обозначать текстом, не только цветом. Mobile first: 360–767 px нижняя навигация, от 768 адаптивная, от 1024 боковая панель; проверять 320 px и увеличение 200%. Таблицы на телефоне превращаются в карточки или прокручиваемые области с заголовками. Один главный CTA на форму. Русские подписи, кг, десятичная запятая при вводе, формат дат ДД.ММ.ГГГГ. Не использовать цвет как единственный сигнал.
+
+### Экраны и поведение
+| Маршрут | Содержимое и действия |
+|---|---|
+| /login | логин, пароль, показать пароль, ошибка без раскрытия существования аккаунта |
+| / | доступные роли, быстрые действия, разрешённые остатки, последние операции |
+| /raw-batches | поиск, фильтры, остатки, приём; карточка партии |
+| /production/new | входные партии, доступный вес, выходные позиции, проверка и подтверждение |
+| /product-batches | готовая продукция, поиск, остаток, история в рамках прав |
+| /shipments | список, новая отгрузка с несколькими строками, получатель, подтверждение |
+| /write-offs | тип партии, вес, причина, подтверждение |
+| /reports | тип отчёта, период/дата, фильтры, таблица, XLSX/PDF |
+| /audit | фильтры сотрудника, даты, действия, детали в пределах прав |
+| /admin/users | создание, роли, блокировка, сброс пароля |
+| /admin/directories | виды сырья/продукции, поставщики, получатели |
+| /admin/corrections | исходная операция, причина, предварительный эффект, подтверждение |
+| /profile | смена пароля, выход, уведомления, инструкция установки |
+
+Каждый экран: loading, empty, error, forbidden, offline; сохранять введённые значения в памяти формы при ошибке и локальный черновик согласно разделу 11, не отправлять автоматически. После успешного ответа показать номер операции и актуальный остаток. При неопределённом результате сети показать «Проверяем статус операции», повторять только с тем же ключом идемпотентности. Не показывать успех до подтверждения сервера. На мобильных учитывать safe-area и клавиатуру.
+
+## 3. Роли и права (RBAC)
+P — производство; S — отгрузки; B — бухгалтер; A — администратор. Права объединяются при нескольких ролях. Запрет по умолчанию; проверки на сервере для каждого маршрута и объекта, UI не является защитой.
+
+| Действие | P | S | B | A |
+|---|---|---|---|---|
+| Приём и выпуск | да | нет | чтение | чтение |
+| Остатки сырья | да | нет | да | да |
+| Остатки продукции | да | да | да | да |
+| Отгрузки и получатели | нет | да | чтение | чтение |
+| Списание сырья/продукции | да | нет | чтение | чтение |
+| Отчёты и полный аудит | нет | нет | да | да |
+| Справочники | необходимые для операций | необходимые для операций | чтение | управление |
+| Пользователи и роли | нет | нет | нет | да |
+| Корректировки и задняя дата | нет | нет | нет | да |
+
+Администратор для обычных производственных операций получает соответствующую роль дополнительно. Производство видит остаток готовой продукции, но не сведения об отгрузках/получателях; API и история должны фильтровать поля и события. Отгрузки не видят сырьё и производственные детали. Бухгалтер не меняет учётные записи. Никто через приложение не удаляет проведённые операции. Нельзя блокировать последнего активного администратора или лишать его роли. Изменения прав и блокировка немедленно инвалидируют сессии.
+
+## 4. User Stories и критерии приёмки
+Каждая строка — самостоятельная история и проверяемый критерий. Для всех операций дополнительно действуют RBAC, аудит, валидация, атомарность, идемпотентность и обработка сетевых ошибок. P/S/B/A — роли выше; U — любой авторизованный пользователь.
+
+| ID | Как пользователь, я хочу… | Acceptance criteria |
+|---|---|---|
+| US-001 U | войти по логину и паролю | корректные данные создают сессию; неверные — общая ошибка; лимит попыток |
+| US-002 U | выйти | сессия отозвана, защищённый API возвращает 401 |
+| US-003 U | видеть свои разделы | меню соответствует объединению ролей; прямой запрещённый запрос даёт 403 |
+| US-004 U | сменить пароль | старый пароль проверен, другие сессии отозваны |
+| US-005 A | сбросить пароль | временный пароль, обязательная смена, аудит без секрета |
+| US-006 P | принять сырьё | положительный вес, активные справочники; партия и движение созданы атомарно |
+| US-007 P | указать поставщика, вид, вес, дату | обязательные поля валидируются; дата ограничена правилами |
+| US-008 P | получить номер партии | уникальный серверный номер С-000001, не переиспользуется |
+| US-009 P | видеть партии сырья | пагинация, поиск по номеру/виду, остаток и статус |
+| US-010 P | открыть партию | данные приёма, разрешённая история и остаток |
+| US-011 P | выбрать сырьё для выпуска | доступны активные партии с остатком; вес проверяется повторно сервером |
+| US-012 P | указать расход сырья | вес >0 и не выше остатка; при ошибке ничего не записано |
+| US-013 P | указать выпуск продукции | активный вид, положительный вес, уникальная выходная партия |
+| US-014 P | связать выпуск с сырьём | связи сохраняются через production run, доступна трассировка |
+| US-015 P | провести выпуск | входы и выходы, остатки, аудит в одной транзакции |
+| US-016 P | видеть историю выпуска | фильтры даты и партии, без отгрузочных данных |
+| US-017 S | видеть готовую продукцию | список доступных партий и текущие остатки |
+| US-018 S | выбрать несколько партий | одна отгрузка содержит ≥1 строки, дубли партий отклонены |
+| US-019 S | указать получателя и вес | активный получатель, валидные веса и дата |
+| US-020 S | отгрузить часть партии | остаток уменьшается ровно на вес |
+| US-021 S | не допустить превышения остатка | 400 кг при 300 кг отклоняются; вся многострочная операция откатывается |
+| US-022 S | видеть историю отгрузок | фильтр периода/получателя/номера |
+| US-023 P | списать сырьё | положительный вес и причина; остаток уменьшается |
+| US-024 P | списать продукцию | аналогично; превышение остатка отклоняется |
+| US-025 P | указать причину списания | непустая строка, до 500 символов, сохраняется в истории |
+| US-026 U | видеть актуальный остаток | только разрешённые категории; сервер — источник истины |
+| US-027 U | видеть статус партии | статус вычисляется по правилам раздела 5 |
+| US-028 B/A | проследить цепочку партии | поставщик → входы → выпуск → отгрузки → получатели, без циклов |
+| US-029 U | искать и фильтровать партии | поиск/фильтры работают с пагинацией и правами |
+| US-030 B | получить остатки на дату | сумма движений до конца выбранного дня по Минску |
+| US-031 B | получить движение партии | хронология, веса, номера, авторы, корректировки |
+| US-032 B | получить отгрузки за период | строки и итоги по получателям, фильтры включительны по дням |
+| US-033 B | получить списания за период | тип партии, причина, вес, автор, итоги |
+| US-034 B | видеть аудит | фильтр сотрудника, даты, действия; нет изменения записей |
+| US-035 B | экспортировать XLSX | файл соответствует фильтрам, итоги совпадают, формулы из ввода не исполняются |
+| US-036 B | экспортировать PDF | кириллица, повтор заголовков таблиц, период и страницы |
+| US-037 B | работать на ПК | таблицы и фильтры доступны с клавиатуры, экспорт работает |
+| US-038 A | создать сотрудника | уникальный логин, ≥1 роль, временный пароль |
+| US-039 A | назначить несколько ролей | объединение прав, аудит, отзыв сессий |
+| US-040 A | заблокировать сотрудника | вход и существующие сессии запрещены, история сохранена |
+| US-041 A | управлять видами сырья | создание/переименование/архив; использованные записи не удаляются |
+| US-042 A | управлять видами продукции | аналогично |
+| US-043 A | управлять поставщиками | аналогично |
+| US-044 A | управлять получателями | аналогично |
+| US-045 A | исправить ошибку | причина и ссылка на оригинал; компенсирующие движения; исходник сохранён |
+| US-046 A | провести операцию задним числом | дата не будущая, исторические остатки не отрицательны, автор и время записи сохранены |
+| US-047 A | видеть аудит | кто, когда, что изменил; секреты исключены |
+| US-048 U | открыть на iOS/Android/ПК | основные сценарии проходят на поддерживаемых браузерах |
+| US-049 U | установить PWA | manifest, иконки, HTTPS; инструкция для Safari и Chrome |
+| US-050 U | получать обновления | новый service worker активируется после согласия, форма не теряется молча |
+| US-051 U | видеть отсутствие связи | проведение запрещено без API; локальный черновик разрешён; проверяется доступность API, а не только navigator.onLine |
+| US-052 U | понимать результат операции | успех только после ответа; при timeout проверка по ключу |
+| US-053 U | избежать дублей | одинаковый ключ и тело возвращают прежний результат, другое тело — 409 |
+| US-054 U | включить push | явное согласие, подписка привязана к пользователю и устройству |
+| US-055 U | отключить push | подписка удалена/деактивирована; дальнейшая отправка прекращена |
+| US-056 A | получить уведомление о выпуске/отгрузке/списании | после commit создаётся событие; доставка best effort, без секретных данных |
+| US-057 U | открыть уведомление | переход в разрешённый раздел после проверки сессии |
+| US-058 A | восстановить систему | документированное восстановление проверено на отдельной БД |
+
+US-056 — предложенный минимальный сценарий push, получателей и события подтвердить до релиза. Бухгалтерские отчёты не являются бухгалтерским финансовым учётом.
+
+## 5. Бизнес-правила и алгоритмы
+- Вес хранить NUMERIC(15,3) в кг; в API передавать строкой с точкой, использовать Decimal (Prisma.Decimal), не JS Number для арифметики. Ввод с запятой нормализовать; >3 дробных знаков отклонять, не округлять молча. Ноль/отрицательный вес операции запрещён.
+- Приём: +сырьё. Производство: −входное сырьё, +выходная продукция. Отгрузка: −продукция. Списание: −соответствующая партия. Вес выхода не обязан равняться входу (сушка); лимит выхода не вводить без бизнес-подтверждения.
+- Источник истины — append-only stock_movements. stock_balances — транзакционная проекция текущих остатков, сверяемая с суммой движений. Не редактировать остаток напрямую. Ограничение БД balance >=0.
+- Сырьё: «Принята» при полном исходном остатке без чистого расхода, «В работе» при частичном расходе/списании, «Израсходована» при нуле. Продукция: «На складе» при >0; при нуле отображать «Отгружена» только если остаток исчерпан отгрузками, иначе «Остаток исчерпан» (предлагаемое уточнение исходного ТЗ, согласовать). Статус вычисляется, не редактируется.
+- Номера С-/Г- с последовательностями PostgreSQL, уникальные, пропуски допустимы. UUID — внутренние идентификаторы.
+- Время created_at — серверное UTC; effective_date — хозяйственная дата Europe/Minsk. Обычные сотрудники проводят текущим днём, A может выбрать прошлую дату. Будущая дата запрещена. Исторический отчёт учитывает effective_date, может измениться после корректировки; аудит фиксирует реальное время. Для проверки истории упорядочить движения по effective_date, created_at, id; агрегировать движения одной операции на партию. При задней дате проверять все последующие префиксные остатки и дату возникновения партии, не только текущий баланс. Запретить дату выхода раньше входных партий. При изменении исходных операций с зависимыми движениями отклонять небезопасную корректировку.
+- Корректировка V1: полное сторно исходной операции и при необходимости новая правильная операция в одной транзакции, с причиной и ссылкой; повторное сторно запрещено. Сторно выпуска/приёма при наличии зависимых операций отклонять до их корректировки; не переписывать историю и связи. Нельзя исправить операцию простым UPDATE. Дату сторно по умолчанию ставить текущую; ретроспективную корректировку разрешать A с проверкой истории. Отчёты включают сторно явно.
+- Справочники архивируются, исторические ссылки сохраняются; сохранять исторические наименования в документах/снимках операции, чтобы переименование не меняло старые отчёты.
+- Несколько входов/выходов: схема поддерживает 1..N; пока UI и сервер V1 ограничены одной входной и одной выходной партией до подтверждения заказчиком. Не включать смешивание автоматически. Отгрузка 1..N согласована, максимум 100 строк как технический предел.
+
+### Транзакция проведения
+1. Проверить сессию, права, схему, ключ идемпотентности и hash нормализованного тела. В транзакции зарезервировать уникальный ключ (user_id, route, key); конкурентный дубль ждёт или получает retryable conflict.
+2. Заблокировать строки всех затрагиваемых партий/остатков в едином порядке UUID через SELECT FOR UPDATE; новые партии создаются в той же транзакции. Все пути записи обязаны использовать этот протокол.
+3. Повторно проверить остатки, активность справочников, даты и историческую неотрицательность. Проверить зависимости при сторно.
+4. Создать документ, строки, движения, обновить проекцию, записать аудит, outbox push и результат идемпотентности в той же транзакции. Commit; при любой ошибке rollback.
+5. Deadlock/serialization failure — ограниченный retry с тем же ключом; не выполнять сетевые вызовы внутри транзакции. Не подтверждать операцию до commit. Тест: два запроса по 200 кг при 300 кг → один успех, остаток 100 кг.
+
+## 6. Стек (фиксирован)
+TypeScript strict, Node.js LTS (предпочтительно 24 LTS при совместимости), React, Vite, Tailwind CSS, shadcn/ui, Lucide, React Router, TanStack Query, React Hook Form, Zod, vite-plugin-pwa, IndexedDB через Dexie.js. Fastify REST + OpenAPI, PostgreSQL (поддерживаемый major, предварительно 17), Prisma ORM/migrations, Argon2id, серверные сессии в PostgreSQL, ExcelJS, PDFMake, web-push/VAPID, Pino, Caddy, Docker Compose, pnpm workspaces, Git/GitHub, ESLint/Prettier, Vitest, Playwright, GitHub Actions. При bootstrap проверить совместимость и закрепить точные версии и lockfile; не использовать latest в production. SQL допустим для блокировок и ограничений. Не добавлять NestJS, Python, Java, Supabase, Redis, брокеры, Kubernetes без отдельного ADR. Node.js не гарантирует низкую нагрузку; это проверяется измерениями.
+
+## 7. Архитектура
+Модульный монолит, один API, одна БД, статический frontend. Same-origin: браузер → HTTPS Caddy → статические файлы React или /api/v1 → Fastify → PostgreSQL. Push worker внутри API как ограниченная периодическая задача с DB outbox; внешние push endpoints только по HTTPS. Backup — отдельная регламентная задача. Не публиковать порт БД. Нет SSR, нет постоянного frontend Node-процесса. Сборка образов вне сервера заказчика.
+
+```mermaid
+flowchart TD
+ U[Android / iOS / Desktop] -->|HTTPS| C[Caddy]
+ C --> W[React PWA static]
+ C --> A[Fastify API]
+ A --> D[(PostgreSQL)]
+ A --> P[Web Push endpoints]
+ D --> B[Encrypted off-host backup]
+```
+
+Backend modules: auth, users, directories, inventory, production, shipments, write-offs, corrections, reports, audit, notifications, health. Каждый модуль: routes → application service → domain rules → repository. Inventory service — единственный путь записи движений. Не вызывать Prisma из route handlers. Shared package содержит Zod DTO, enum, типы и общие форматы; не содержит секретов, Prisma client или серверных зависимостей. API остаётся авторитетом. Frontend features используют query hooks; после мутации инвалидировать соответствующие queries; не делать optimistic update остатков.
+
+```text
+apps/web/src/{app,features,components,lib,styles}
+apps/api/src/{app,plugins,modules,lib,workers}
+apps/api/prisma/{schema.prisma,migrations,seed.ts}
+packages/shared/src/{schemas,types,constants}
+infra/{caddy,docker,backup}
+docs/{adr,runbooks}
+tests/e2e
+compose.yaml
+.env.example
+pnpm-workspace.yaml
+AGENTS.md
+TECHNICAL_SPECIFICATION.md
+README.md
+```
+
+## 8. Модель данных (логическая, обязательные ограничения)
+Все PK UUID, timestamps timestamptz; FK RESTRICT для учётных данных; индексы на FK и фильтры. Prisma schema + SQL migrations для CHECK/partial indexes/прав. Runtime DB user не владелец схемы; отдельный migration role. Для ledger/audit runtime не имеет UPDATE/DELETE. Не использовать каскадное удаление истории.
+
+| Таблица | Основные поля и ограничения |
+|---|---|
+| users | id, login_normalized UNIQUE, display_name, password_hash, active, must_change_password, created_at |
+| roles / user_roles | role code UNIQUE; composite PK user_id, role_id |
+| sessions | token_hash UNIQUE, user_id, expires_at, last_seen_at, revoked_at; индекс expiry |
+| material_types / product_types / suppliers / customers | id, name, active, created_at; нормализованная уникальность имени по типу |
+| batches | id, kind RAW/PRODUCT, number UNIQUE, material_type_id или product_type_id (CHECK ровно один по kind), effective_date, created_at |
+| receipts | id, batch_id UNIQUE, supplier_id, weight, effective_date, actor_id, snapshots |
+| production_runs | id, number UNIQUE, effective_date, actor_id |
+| production_inputs | run_id, batch_id, weight; UNIQUE(run_id,batch_id), RAW |
+| production_outputs | run_id, batch_id UNIQUE, weight, PRODUCT |
+| shipments | id, number UNIQUE, customer_id, effective_date, actor_id, customer_snapshot |
+| shipment_items | shipment_id, batch_id, weight; UNIQUE(shipment_id,batch_id), PRODUCT |
+| write_offs | id, batch_id, weight, reason, effective_date, actor_id |
+| operations | id, kind, effective_date, created_at, actor_id; единый идентификатор для документов и движений |
+| corrections | operation_id PK/FK, original_operation_id UNIQUE, reason, replacement_operation_id nullable |
+| stock_movements | id, operation_id FK, batch_id FK, delta NUMERIC nonzero, effective_date, created_at; индекс(batch_id,effective_date,created_at,id) |
+| stock_balances | batch_id PK, quantity NUMERIC CHECK >=0, updated_at |
+| audit_logs | id, actor_id nullable, action, entity_type, entity_id, request_id, safe_details JSONB, created_at |
+| idempotency_keys | user_id, route, key, request_hash, response_status, response_body, created_at; composite UNIQUE |
+| push_subscriptions | id, user_id, endpoint UNIQUE, p256dh, auth, active, created_at; секретные поля не логировать |
+| notification_outbox | id, operation_id, recipient_user_id, type, payload, status, attempts, next_attempt_at; UNIQUE(operation_id,recipient_user_id,type) |
+| notification_deliveries | outbox_id, subscription_id, status, attempts; UNIQUE(outbox_id,subscription_id) |
+
+Документы используют operations.id как PK/FK (receipt, run, shipment, write_off, correction); строки документов ссылаются на документ. Движения ссылаются на operation, не полиморфный невалидируемый ID. Индексы operations(effective_date,kind), audit_logs(actor_id,created_at), shipments(customer_id), batches(kind,number), outbox(status,next_attempt_at). Проверки соответствия kind для межтабличных связей — сервис и при необходимости SQL trigger; интеграционные тесты обязательны. Снимки названий партий/справочников хранить в соответствующих строках документов. Не вводить отдельную таблицу склада в V1.
+
+## 9. REST API v1
+JSON UTF-8; same-origin cookies. Списки: page (>=1), pageSize (default 25, max 100), sort из allowlist, search, dateFrom/dateTo; ответ {items,total,page,pageSize}. Даты YYYY-MM-DD; timestamps ISO UTC; вес строка. Ошибка {error:{code,message,fieldErrors?,requestId}}. 400 validation, 401 unauthenticated, 403 forbidden, 404 not found, 409 conflict/insufficient stock/idempotency mismatch, 429 limit, 503 unavailable. Не раскрывать stack trace.
+
+| Method/path (prefix /api/v1) | Права / контракт |
+|---|---|
+| POST /auth/login | login,password → user,roles; Set-Cookie |
+| GET /auth/me | U → user,roles,mustChangePassword |
+| GET /auth/csrf | U → CSRF token |
+| POST /auth/logout | U; revoke |
+| POST /auth/change-password | U; oldPassword,newPassword |
+| GET/POST /users | A; list/create login,displayName,roles |
+| PATCH /users/:id | A; displayName,roles,active |
+| POST /users/:id/reset-password | A; one-time temporary password response, no logs |
+| GET /directories/:type | U scoped by role; type allowlist |
+| POST /directories/:type | A; name |
+| PATCH /directories/:type/:id | A; name,active |
+| GET /batches | U scoped; kind,status,search |
+| GET /batches/:id | U scoped; details |
+| GET /batches/:id/history | U scoped; allowed fields/events |
+| POST /receipts | P; materialTypeId,supplierId,weight,effectiveDate? |
+| GET /receipts | P/B/A; filters |
+| POST /production | P; inputs[{batchId,weight}],outputs[{productTypeId,weight}],effectiveDate? |
+| GET /production | P/B/A |
+| POST /shipments | S; customerId,items[{batchId,weight}],effectiveDate? |
+| GET /shipments | S/B/A |
+| POST /write-offs | P; batchId,weight,reason,effectiveDate? |
+| GET /write-offs | P/B/A |
+| POST /corrections/preview | A; originalOperationId,reason,effectiveDate,replacement?; nonbinding preview |
+| POST /corrections | A; same payload, full revalidation |
+| POST /admin/operations | A; kind + validated payload for backdated posting, audit |
+| GET /reports/:type | B/A; balances, batch-movement, shipments, write-offs, audit |
+| GET /reports/:type/export | B/A; format=xlsx/pdf and same filters |
+| GET /audit | B/A; actor,action,date filters |
+| GET /operations/by-key/:key | U; own committed operation only |
+| GET /push/public-key | U; VAPID public key |
+| POST /push/subscriptions | U; endpoint,keys |
+| DELETE /push/subscriptions/:id | U; own subscription |
+| GET /health/live | internal or minimal public response |
+| GET /health/ready | internal; DB check, no sensitive details |
+
+All accounting POSTs require Idempotency-Key UUID. Success 201 with operationId, number, affected balances; replay same response. Store committed operation keys durably; do not expire while replay could duplicate accounting records. Admin backdate endpoint explicitly validates kind-specific schema. Swagger restricted in production. Generate OpenAPI from validated schemas and test contract. Export limits: initial 10,000 rows, one concurrent export per user and two globally; larger requests return clear limit error; measure and adjust. PDF embed Cyrillic font; Excel text cells for user strings, no formula injection. Use consistent DB snapshot for report totals and rows.
+
+## 10. Security
+Login normalized case-insensitively; no public registration. Argon2id parameters at least 19 MiB, 2 iterations, parallelism 1, benchmark; rate-limit login per account and IP, cap concurrent hashing. Password 12–128 characters, temporary password generated cryptographically, forced change. Initial admin created via one-time CLI, no default credentials. Session random ≥32 bytes, store hash, Secure HttpOnly SameSite=Lax cookie, path /, no Domain, rotate on login/password change. Proposed session policy idle 12h, absolute 7d; enforce server-side, cleanup expired sessions. CSRF token bound to session + Origin checks on mutations; login origin check; no cross-origin API by default. HTTPS only in production, HSTS after verification, CSP, frame denial, nosniff. Trust proxy only from configured Caddy network. Validate input size (default 256 KiB), lengths, enums, identifiers. Parameterized SQL only. No secrets in frontend, Git, logs or error responses. Redact cookies/passwords/tokens/push keys. Audit login outcomes, account changes, operations, corrections, exports; retain according to agreed policy, no automatic deletion of accounting history. OS/DB administrators remain technically capable of tampering; do not claim cryptographic immutability. Backups encrypted and access controlled.
+
+## 11. PWA and notifications
+Manifest name «Бобик Снобик», short_name, standalone, start_url /, scope /, theme/background tokens, 192/512 and maskable icons, Apple touch icon. Service worker precaches only versioned static assets; network-only /api, auth, reports, private responses; Cache-Control no-store for sensitive data. Offline shell supports local drafts according to the rules below; no queued accounting writes or private API response caching. Logout clears in-memory query cache and revokes current device push association. Update prompt when new build ready, no forced reload during editing. Support current and previous major Chrome/Edge/Safari, iOS Web Push ≥16.4 installed home-screen app; test actual iPhone and Android before acceptance. Browser permission requested only on user action. Push V1 proposed events: completed production, shipment, write-off to active admins who opted in; generic text «Новая операция учёта», no weights/customer names on lock screen; link to permitted detail. No guarantee of delivery; operation success independent of push. Outbox worker polls with bounded batch (10), exponential retry up to 5 attempts, 404/410 deactivate endpoint, permanent errors logged. Check recipient active and permissions before send. Validate HTTPS endpoint against known push provider policy and block private/link-local addresses, redirects and DNS rebinding (SSRF); never blindly fetch user URLs. VAPID keys persistent secrets. Internet egress required; no Apple developer subscription for Web Push. Confirm exact notification recipients/events with customer.
+
+### 11.1 Гибридный режим V1 (обязательное требование)
+- Сервер остаётся единственным источником истины. При доступном API все функции работают независимо от наличия внешнего интернета. Без API разрешены только локальные черновики приёма, выпуска, отгрузки и списания; корректировки, администрирование, отчёты и проведение запрещены. Первый вход и первоначальная загрузка требуют связи.
+- Service Worker кеширует только статические ресурсы, включая локальные шрифты. IndexedDB (Dexie.js) хранит отдельно минимальный набор полей черновиков и разрешённых справочников/партий, необходимых для форм, без полных API-ответов, токенов, аудита и отчётов. Остатки помечаются «Неактуальные данные» с временем последнего получения; неизвестный остаток не заменять нулём. Не считать кеш гарантированно сохранным: браузер может очистить хранилище.
+- Локальная запись: UUID, userId, installationId, schemaVersion, тип, поля формы, createdAt, updatedAt, состояние, idempotencyKey. Изоляция по аккаунту и origin; не показывать данные другого пользователя. Офлайн-доступ только после успешной авторизации в текущем сеансе приложения; после холодного запуска без связи показывать нейтральный экран, не раскрывать приватные данные до онлайн-проверки сессии. При выходе предупредить о несохранённых на сервере черновиках и очистить локальные данные после подтверждения; при блокировке/смене прав очистить после обнаружения сервером. Удалённая блокировка без сети невозможна; использовать защищённые личные устройства, не хранить секреты. Предварительный срок хранения черновиков 7 дней; предупредить до удаления, не обещать восстановление. При ошибке IndexedDB показать явное сообщение, не утверждать что черновик сохранён.
+- Состояния: «Черновик на устройстве», «Проверяем статус операции», «Требует исправления», «Проведено». Последнее только после подтверждения сервера. Сохранять форму автоматически локально при изменении и явно по кнопке; отображать статус сохранения. Не изменять официальные остатки и не выдавать номер проведённой партии офлайн. Не выполнять физическую отгрузку на основании неподтверждённого черновика; аварийный ручной регламент согласовать с заказчиком.
+- После восстановления связи проверить сессию, права, обновить справочники и остатки; сотрудник вручную проверяет и отправляет черновик. Сервер повторно валидирует все поля и остатки в транзакции. При конфликте сохранить черновик, показать причину и предложить исправить. Дата проведения определяется серверными правилами; локальное время создания не даёт права задней даты. Не использовать Background Sync для проведения.
+- Если запрос мог завершиться на сервере, сохранить исходное тело и ключ идемпотентности; проверить результат повтором того же запроса с тем же ключом согласно API. До разрешения неопределённости не редактировать тело и не создавать новый ключ. После подтверждённого отказа и исправления использовать новый ключ. После commit удалить локальный черновик; при сбое удаления повтор безопасен.
+- Проверять доступность API при открытии, возврате приложения на экран, сетевых событиях и с ограниченным интервалом/backoff; не опрашивать сервер постоянно в фоне. Push требует внешнего интернета; не влияет на проведение.
+
+### 11.2 Дополнительные User Stories и критерии приёмки
+| ID | User Story | Acceptance Criteria |
+|---|---|---|
+| US-059 U | Сохранить форму без связи | После потери API черновик сохраняется в IndexedDB; журнал и остатки не меняются; ошибка хранения видима |
+| US-060 U | Видеть последние доступные данные | Только разрешённые минимальные данные, дата актуальности, явный статус офлайн |
+| US-061 U | Провести черновик после восстановления | После проверки сессии и ручного подтверждения сервер проводит ровно один раз либо возвращает конфликт без изменения остатков |
+| US-062 U | Работать при отключении WAN | При доступных LAN, локальном DNS, доверенном TLS и сервере операции и отчёты работают; push может быть недоступен |
+| US-063 U | Защитить локальные черновики | Другой аккаунт не видит данные; холодный запуск без онлайн-проверки не раскрывает их; выход очищает данные после предупреждения |
+| US-064 U | Не потерять результат при обрыве ответа | Повтор с исходным ключом не создаёт дубль; статус не объявляется успешным до подтверждения |
+
+## 12. Deployment and resource safety
+Dev on own PC: pnpm install --frozen-lockfile; compose up db; migrate dev; seed synthetic data; pnpm dev. Production: three services web (Caddy static), api (non-root Node), db (Postgres persistent volume); private network, only Caddy exposed, restart policy, healthchecks, pinned images, secrets outside repo. Build CI or developer machine; no production dev server. Migration as explicit one-off job after backup, before compatible API deployment. Document rollback (previous image only if schema compatible; otherwise restore with explicit approval and data-loss assessment). Never run migrate reset/db push in production. No docker compose down -v on production.
+
+Preliminary dedicated budget: 2 vCPU, 2 GiB RAM minimum candidate; 4 GiB recommended; 20 GiB free SSD minimum candidate, 40–60 recommended. Not measured. For 2 GiB isolated Linux VM trial: API 512 MiB, DB 768 MiB, Caddy 128 MiB, remainder OS/overhead; tune after tests, do not set on unknown host blindly. DB pool initially 5 connections, bounded reports, pagination, log rotation, disk alarms. CPU caps based on actual allocation. Resource limits reduce risk but can cause OOM/latency; monitor. Do not install Docker or change firewall/ports on customer machine without authorization, inspect OS, free CPU/RAM/disk, existing services, network, backups and maintenance window first. Prefer dedicated Linux VM; if incompatible use VPS. No guarantee of safe coexistence before inspection.
+
+Remote access: stable domain + trusted TLS. Preferred direct HTTPS only if customer authorizes public ingress and network supports it; otherwise approved VPN for all devices or outbound tunnel with reviewed access/security/terms, or VPS. CGNAT may prevent direct ingress. Do not expose DB/admin interfaces. Confirm Belarus connectivity, provider availability, domain and firewall at deployment. Caddy automatic public certificates require suitable DNS/challenge reachability. Local-only testing uses localhost; real-device PWA tests require trusted HTTPS. No recurring subscription guarantee for remote connectivity.
+
+### 12.1 Локальная сеть и внешний доступ
+Предпочтительный вариант — один сервер на предприятии, один HTTPS origin для LAN и WAN. Split-horizon DNS: внутри предприятия домен разрешается в локальный IP Caddy, извне — в разрешённую точку входа. Локальный DNS должен работать без WAN; сертификат доверенный на всех устройствах, действующий при отключении WAN (например, публичный сертификат с DNS-01 при доступности провайдера и плановым продлением). Не использовать внешний CDN, обязательный облачный login или туннель как единственный локальный маршрут. Внешний VPN/туннель при необходимости не должен ломать локальный доступ. Проверить Wi-Fi в цехах, изоляцию клиентов, DNS, маршрутизацию и поведение реальных телефонов при отключении WAN. Если сервер размещён на VPS, полноценной работы при отсутствии внешнего интернета не будет: остаются черновики. Не обещать LAN-режим до проверки инфраструктуры.
+
+## 13. Backups, monitoring, operations
+Proposed RPO 24h, RTO 4h subject to restore test and customer agreement. Daily pg_dump custom format, encrypted copy off physical server, retention 7 daily + 4 weekly as initial policy; backup config and VAPID keys separately encrypted. Verify checksum and restore to isolated DB before launch and monthly thereafter. Restore runbook: stop writes, preserve current data, select backup, restore clean DB, run compatible migrations, reconcile ledger vs balances, smoke tests, reopen access. Alert on failed backup, disk <20% free, sustained memory/CPU, readiness failure; agree recipient and mechanism. Pino JSON logs with request ID, duration, status; rotate, default 14 days operational logs; audit separate. Monitor RSS, DB pool, latency, errors, outbox backlog. No paid monitoring required; choose local tools at deployment. Customer owns hardware/network/power; software maintenance responsibilities and access agreed separately.
+
+## 14. Nonfunctional targets and testing
+Provisional workload: 20 concurrent authenticated users, 5 operations/sec burst, 100k movements synthetic dataset. Target p95 ordinary API reads/writes <500 ms on candidate server excluding network; reports up to 10k rows <15 s; zero negative balances, duplicates or unauthorized data. Measure actual CPU/RAM/disk, latency and errors; adjust targets with customer. Do not claim benchmarks before running.
+
+Unit: decimal, status, validation, RBAC, dates, correction rules. Integration with real PostgreSQL: transaction rollback, constraints, concurrent requests, idempotency, historical balances, audit, migrations, permissions, push outbox. E2E Playwright: login each role, receipt→production→shipment→write-off→report, multi-role, mobile and desktop, offline, duplicate submission, password reset, denied direct API. Manual real devices: install PWA, update, push consent/delivery, exports. Security tests: CSRF, IDOR, SQL injection, session revocation, rate limits, SSRF, formula injection. Backup restore drill. Load test (e.g. k6 optional dev tool) on isolated environment, never customer production without permission.
+
+Дополнительные обязательные тесты: отключение WAN при работающем LAN/DNS/TLS; полная потеря API; сохранение черновика и восстановление после онлайн-входа; конфликт остатков после восстановления; обрыв ответа после commit; смена аккаунта, отзыв прав, отказ IndexedDB, обновление service worker с черновиком; отсутствие внешних ресурсов при LAN-only. Проверить на реальных iOS/Android.
+
+Golden scenario: receive 3000 kg raw С-000001; consume 3000, produce 500 kg Г-000001; ship 200 → 300; attempt 400 rejected; write off 5 → 295. Report matches ledger and author/date. Additional tests: two 200 shipments against 300 → one success; multi-line shipment with one invalid line → no changes; duplicate key → one document; backdated expense that causes historical negative → reject; correction with downstream dependency → reject; accountant POST → 403; P cannot read customer even via direct API.
+
+## 15. Implementation roadmap and Definition of Done
+M0 scaffold monorepo, version pins, compose dev, lint/typecheck/test scripts, README, ADRs. M1 schema/migrations, auth/RBAC, admin and directories. M2 ledger/receipt/production with transaction tests. M3 shipments/write-offs/corrections/history. M4 reports/export/audit. M5 responsive UI/PWA/push/offline drafts and LAN/WAN tests. M6 security, concurrency/load, device tests, backup/restore, production images/runbooks. M7 customer deployment after inspection and approval. Each milestone includes frontend + backend integration where applicable, tests, docs and reproducible commands; no fake data in production. CI on PR: frozen install, lint, typecheck, unit, integration with Postgres, build, E2E; no automatic customer deploy without approval. Done means acceptance criteria pass, migrations reproducible, permissions verified, no unresolved critical defects, docs updated. Record actual test results, not invented passes.
+
+## 16. Open decisions / assumptions
+- Подтвердить покрытие Wi-Fi, наличие локального DNS и сервера, допустимость локального хранения на устройствах, срок хранения черновиков и ручной регламент при полном отсутствии сети. Если нужна физическая отгрузка без связи, это отдельное изменение требований.
+- Multiple production inputs/outputs unknown: schema supports them, V1 feature gate off until confirmed. Confirm mixing and splitting rules before enabling.
+- Proposed push events/recipients, session lifetime, status at zero after write-off, correction restrictions, historical reporting semantics, backup RPO/RTO, export templates and load targets require customer acceptance. Defaults above allow development; document them as provisional.
+- Confirm whether customer accepts PWA instead of APK, remote access method, actual hardware/OS, responsible administrator, network/domain, backup location, support responsibilities. No server changes before approval.
+- Original budget 1000 BYN development and 4–8 weeks was for Android scope; PWA, offline drafts, multi-role, multi-line shipments, push and hardened deployment change scope. Re-estimate before promising price/date; no assumption of free maintenance.
+- Report columns/layout to be agreed with accountant; use preliminary fields from US-030–036 until then. No financial/inventory valuation requirements supplied.

@@ -1,0 +1,8 @@
+:root { --primary:#166534; --primary-hover:#14532D; --background:#F8FAFC; --surface:#FFFFFF; --text:#0F172A; --muted:#64748B; --border:#E2E8F0; --control-border:#64748B; --success:#15803D; --warning:#B45309; --error:#DC2626; --info:#2563EB; font-family: Inter, system-ui, sans-serif; color:var(--text); background:var(--background); font-size:16px; }
+* { box-sizing:border-box; } body { margin:0; } .bootstrap { max-width:640px; margin:32px auto; padding:24px; } h1 { font-size:28px; } :focus-visible { outline:3px solid var(--info); outline-offset:3px; }
+.shell { min-height:100dvh; display:flex; flex-direction:column; }
+header { display:flex; align-items:center; gap:12px; padding:16px max(20px,env(safe-area-inset-left)); background:var(--surface); border-bottom:1px solid var(--border); }
+header img { border-radius:8px; } header small { display:block; color:var(--muted); margin-top:4px; }
+main { width:min(100%,960px); margin:0 auto; padding:24px 20px; flex:1; }
+.eyebrow { color:var(--primary); font-weight:600; font-size:14px; } .panel { background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:20px; margin:16px 0; } .panel h2 { font-size:18px; margin-top:0; } .panel p { line-height:1.6; } footer { padding:16px 20px max(16px,env(safe-area-inset-bottom)); color:var(--muted); font-size:14px; }
+@media(min-width:768px){ main { padding:48px 32px; } header { padding:20px 32px; } }

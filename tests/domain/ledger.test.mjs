@@ -1,0 +1,11 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {parseWeight,formatGrams,validateHistory} from '../../apps/api/src/modules/inventory/domain/ledger.ts';
+const m=(id,date,delta)=>({id,operationId:id,effectiveDate:date,createdAt:'2026-12-12T12:00:00.000Z',delta});
+test('exact gram precision',()=>{assert.equal(parseWeight('0.001'),1n);assert.equal(formatGrams(parseWeight('999999999999.999')),'999999999999.999');});
+test('reject invalid weights',()=>{for(const v of ['0','-1','1.0001','1e3','1000000000000','1,2']) assert.throws(()=>parseWeight(v));});
+test('partial shipment',()=>assert.equal(validateHistory('2026-12-01',[m('a','2026-12-01',300000n),m('b','2026-12-02',-200000n)]),100000n));
+test('reject overselling',()=>assert.throws(()=>validateHistory('2026-12-01',[m('a','2026-12-01',300000n),m('b','2026-12-02',-200000n),m('c','2026-12-02',-200000n)])));
+test('reject negative historical prefix even when final positive',()=>assert.throws(()=>validateHistory('2026-12-01',[m('a','2026-12-01',100n),m('b','2026-12-02',-200n),m('c','2026-12-03',200n)])));
+test('reject before batch date',()=>assert.throws(()=>validateHistory('2026-12-02',[m('a','2026-12-01',100n)])));
+test('aggregate same operation',()=>assert.equal(validateHistory('2026-12-01',[m('a','2026-12-01',100n),{...m('b','2026-12-02',-150n),operationId:'b'},{...m('c','2026-12-02',100n),operationId:'b'}]),50n));

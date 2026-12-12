@@ -1,0 +1,27 @@
+{
+  "name": "bobik-snobik",
+  "private": true,
+  "engines": {
+    "node": "^24.0.0"
+  },
+  "scripts": {
+    "dev": "pnpm -r --parallel dev",
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test && node --test tests/domain/ledger.test.mjs",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "lint": "eslint .",
+    "test:integration": "pnpm --filter @bobik/api test:integration",
+    "test:e2e": "node --env-file-if-exists=.env node_modules/@playwright/test/cli.js test"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "prettier": "3.6.2",
+    "@eslint/js": "10.0.1",
+    "eslint": "10.17.0",
+    "typescript-eslint": "8.75.0",
+    "@playwright/test": "1.66.0"
+  },
+  "packageManager": "pnpm@10.28.2"
+}
