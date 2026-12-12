@@ -11,6 +11,13 @@ import {
   operationResponse,
   productionBody,
   receiptBody,
+  shipmentBody,
+  writeOffBody,
+  documentBody,
+  correctionBody,
+  shipmentsQuery,
+  auditQuery,
+  operationsQuery,
 } from './contracts.js';
 import {
   batchDetail,
@@ -20,7 +27,15 @@ import {
   listProduction,
   listReceipts,
 } from './queries.js';
-import { postInventory } from './service.js';
+import { postInventory, roleForRoute, type Command } from './service.js';
+import {
+  canReadAudit,
+  canReadShipments,
+  listAudit,
+  listOperations,
+  listShipments,
+  listWriteOffs,
+} from './document-queries.js';
 
 const keySchema = z.uuid();
 const key = (request: FastifyRequest) =>
@@ -37,6 +52,82 @@ export function registerInventory(
   const requireRead = async (request: FastifyRequest) => {
     if (!canReadProduction(await roles(request))) throw forbidden();
   };
+  const post = (
+    path: string,
+    schema: z.ZodType,
+    parse: (body: unknown) => Command,
+  ) => {
+    app.post(
+      path,
+      contract({
+        body: schema,
+        response: operationResponse,
+        status: 201,
+        idempotent: true,
+      }),
+      async (request, reply) =>
+        reply
+          .code(201)
+          .send(
+            await postInventory(
+              db,
+              auth,
+              request,
+              key(request),
+              parse(request.body),
+            ),
+          ),
+    );
+  };
+  post('/shipments', shipmentBody, (body) => ({
+    route: 'shipments',
+    body: shipmentBody.parse(body),
+  }));
+  post('/write-offs', writeOffBody, (body) => ({
+    route: 'write-offs',
+    body: writeOffBody.parse(body),
+  }));
+  post('/admin/operations', documentBody, (body) => ({
+    route: 'admin/operations',
+    body: documentBody.parse(body),
+  }));
+  post('/corrections', correctionBody, (body) => ({
+    route: 'corrections',
+    body: correctionBody.parse(body),
+  }));
+  app.post(
+    '/corrections/preview',
+    contract({ body: correctionBody }),
+    async (request) =>
+      postInventory(db, auth, request, undefined, {
+        route: 'corrections',
+        body: correctionBody.parse(request.body),
+      }),
+  );
+  app.get(
+    '/shipments',
+    contract({ query: shipmentsQuery }),
+    async (request) => {
+      if (!canReadShipments(await roles(request))) throw forbidden();
+      return listShipments(db, shipmentsQuery.parse(request.query));
+    },
+  );
+  app.get('/write-offs', contract({ query: datesQuery }), async (request) => {
+    await requireRead(request);
+    return listWriteOffs(db, datesQuery.parse(request.query));
+  });
+  app.get(
+    '/admin/operations',
+    contract({ query: operationsQuery }),
+    async (request) => {
+      await auth.session(request, { role: 'A' });
+      return listOperations(db, operationsQuery.parse(request.query));
+    },
+  );
+  app.get('/audit', contract({ query: auditQuery }), async (request) => {
+    if (!canReadAudit(await roles(request))) throw forbidden();
+    return listAudit(db, auditQuery.parse(request.query));
+  });
   app.post(
     '/receipts',
     contract({
@@ -46,14 +137,12 @@ export function registerInventory(
       idempotent: true,
     }),
     async (request, reply) =>
-      reply
-        .code(201)
-        .send(
-          await postInventory(db, auth, request, key(request), {
-            route: 'receipts',
-            body: receiptBody.parse(request.body),
-          }),
-        ),
+      reply.code(201).send(
+        await postInventory(db, auth, request, key(request), {
+          route: 'receipts',
+          body: receiptBody.parse(request.body),
+        }),
+      ),
   );
   app.post(
     '/production',
@@ -64,14 +153,12 @@ export function registerInventory(
       idempotent: true,
     }),
     async (request, reply) =>
-      reply
-        .code(201)
-        .send(
-          await postInventory(db, auth, request, key(request), {
-            route: 'production',
-            body: productionBody.parse(request.body),
-          }),
-        ),
+      reply.code(201).send(
+        await postInventory(db, auth, request, key(request), {
+          route: 'production',
+          body: productionBody.parse(request.body),
+        }),
+      ),
   );
   app.get(
     '/batches',
@@ -108,24 +195,27 @@ export function registerInventory(
     '/operations/by-key/:key',
     contract({ params: keyParams, response: operationResponse }),
     async (request) => {
-      const { userId } = await auth.session(request, { role: 'P' });
+      const { userId, user } = await auth.session(request);
       const records = await db.idempotencyKey.findMany({
         where: {
           userId,
           key: keyParams.parse(request.params).key,
           responseStatus: 201,
         },
-        select: { responseBody: true },
+        select: { responseBody: true, route: true },
         take: 2,
       });
-      if (!records.length) throw missing();
-      if (records.length > 1)
+      const permitted = records.filter((record) =>
+        rolesOf(user).includes(roleForRoute(record.route as Command['route'])),
+      );
+      if (!permitted.length) throw missing();
+      if (permitted.length > 1)
         throw new ApiError(
           409,
           'AMBIGUOUS_KEY',
           'Повторите исходный запрос с тем же ключом',
         );
-      return records[0]?.responseBody;
+      return permitted[0]?.responseBody;
     },
   );
 }

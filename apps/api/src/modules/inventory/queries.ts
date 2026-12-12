@@ -1,4 +1,14 @@
-import { Prisma, type PrismaClient, type RoleCode } from '@prisma/client';
+import {
+  Prisma,
+  type OperationKind,
+  type PrismaClient,
+  type RoleCode,
+} from '@prisma/client';
+import {
+  canReadShipments,
+  documentNumber,
+  numbers,
+} from './document-queries.js';
 import { forbidden, missing } from '../../lib/http.js';
 import type { z } from 'zod';
 import type { batchQuery, batchStatus, datesQuery } from './contracts.js';
@@ -30,6 +40,13 @@ const summaries = Prisma.sql`
       WHEN b.kind = 'RAW' AND sb.quantity = r.weight THEN 'RECEIVED'
       WHEN b.kind = 'RAW' THEN 'IN_PROGRESS'
       WHEN sb.quantity > 0 THEN 'IN_STOCK'
+      WHEN po.weight = -COALESCE((
+        SELECT sum(sm.delta) FROM stock_movements sm
+        JOIN operations o ON o.id = sm.operation_id
+        LEFT JOIN corrections c ON c.operation_id = o.id
+        LEFT JOIN operations original ON original.id = c.original_operation_id
+        WHERE sm.batch_id = b.id AND (o.kind = 'SHIPMENT' OR original.kind = 'SHIPMENT')
+      ),0) THEN 'SHIPPED'
       ELSE 'DEPLETED'
     END AS status
   FROM batches b JOIN stock_balances sb ON sb.batch_id = b.id
@@ -168,7 +185,10 @@ export async function batchHistory(
     !(await db.batch.findUnique({ where: { id, kind }, select: { id: true } }))
   )
     throw missing();
-  if (!canReadProduction(roles)) return result([], 0, filter);
+  const kinds: OperationKind[] = [];
+  if (canReadProduction(roles))
+    kinds.push('RECEIPT', 'PRODUCTION', 'WRITE_OFF');
+  if (canReadShipments(roles)) kinds.push('SHIPMENT');
   const contains = filter.search
     ? { contains: filter.search, mode: 'insensitive' as const }
     : undefined;
@@ -176,14 +196,28 @@ export async function batchHistory(
     batchId: id,
     effectiveDate: byDate(filter),
     operation: {
-      kind: { in: ['RECEIPT', 'PRODUCTION'] },
-      OR: contains
-        ? [
-            { receipt: { batchSnapshot: contains } },
-            { production: { number: contains } },
-            { actor: { displayName: contains } },
-          ]
-        : undefined,
+      AND: [
+        {
+          OR: [
+            { kind: { in: kinds } },
+            { correction: { originalOperation: { kind: { in: kinds } } } },
+          ],
+        },
+        ...(contains
+          ? [
+              {
+                OR: [
+                  { receipt: { batchSnapshot: contains } },
+                  { production: { number: contains } },
+                  { shipment: { number: contains } },
+                  { writeOff: { number: contains } },
+                  { correction: { number: contains } },
+                  { actor: { displayName: contains } },
+                ],
+              },
+            ]
+          : []),
+      ],
     },
   };
   const [rows, total] = await db.$transaction(
@@ -201,8 +235,8 @@ export async function batchHistory(
             select: {
               kind: true,
               actor: { select: { displayName: true } },
-              receipt: { select: { batchSnapshot: true } },
-              production: { select: { number: true } },
+              ...numbers,
+              reversedBy: { select: { number: true } },
             },
           },
         },
@@ -219,9 +253,14 @@ export async function batchHistory(
       delta: fixed(row.delta),
       effectiveDate: date(row.effectiveDate),
       createdAt: row.createdAt.toISOString(),
-      number:
-        row.operation.receipt?.batchSnapshot ??
-        row.operation.production?.number,
+      number: documentNumber(row.operation),
+      reason:
+        row.operation.writeOff?.reason ??
+        (roles.includes('B') || roles.includes('A')
+          ? row.operation.correction?.reason
+          : undefined),
+      originalOperationId: row.operation.correction?.originalOperationId,
+      reversedBy: row.operation.reversedBy?.number,
       actor: row.operation.actor.displayName,
     })),
     total,

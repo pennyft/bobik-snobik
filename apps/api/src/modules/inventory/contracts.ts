@@ -19,11 +19,71 @@ export const productionBody = z.strictObject({
 });
 export type ReceiptBody = z.infer<typeof receiptBody>;
 export type ProductionBody = z.infer<typeof productionBody>;
+export const reason = z.string().trim().min(1).max(500);
+export const shipmentBody = z.strictObject({
+  customerId: z.uuid(),
+  items: z
+    .array(z.strictObject({ batchId: z.uuid(), weight: weightSchema }))
+    .min(1)
+    .max(100)
+    .refine(
+      (rows) =>
+        new Set(rows.map((row) => row.batchId.toLowerCase())).size ===
+        rows.length,
+      'Партии не должны повторяться',
+    ),
+  effectiveDate: z.iso.date().optional(),
+});
+export const writeOffBody = z.strictObject({
+  batchId: z.uuid(),
+  weight: weightSchema,
+  reason,
+  effectiveDate: z.iso.date().optional(),
+});
+export const documentBody = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('RECEIPT'), payload: receiptBody }),
+  z.strictObject({ kind: z.literal('PRODUCTION'), payload: productionBody }),
+  z.strictObject({ kind: z.literal('SHIPMENT'), payload: shipmentBody }),
+  z.strictObject({ kind: z.literal('WRITE_OFF'), payload: writeOffBody }),
+]);
+export const correctionBody = z.strictObject({
+  originalOperationId: z.uuid(),
+  reason,
+  effectiveDate: z.iso.date().optional(),
+  replacement: documentBody.optional(),
+});
+export type Document = z.infer<typeof documentBody>;
+export type CorrectionBody = z.infer<typeof correctionBody>;
 export const datesQuery = pagination
   .extend({
     dateFrom: z.iso.date().optional(),
     dateTo: z.iso.date().optional(),
     batchId: z.uuid().optional(),
+  })
+  .refine(
+    (value) =>
+      !value.dateFrom || !value.dateTo || value.dateFrom <= value.dateTo,
+  );
+export const operationsQuery = datesQuery.safeExtend({
+  operationId: z.uuid().optional(),
+});
+export const shipmentsQuery = pagination
+  .extend({
+    dateFrom: z.iso.date().optional(),
+    dateTo: z.iso.date().optional(),
+    batchId: z.uuid().optional(),
+    customerId: z.uuid().optional(),
+  })
+  .refine(
+    (value) =>
+      !value.dateFrom || !value.dateTo || value.dateFrom <= value.dateTo,
+  );
+export const auditQuery = pagination
+  .extend({
+    dateFrom: z.iso.date().optional(),
+    dateTo: z.iso.date().optional(),
+    actorId: z.uuid().optional(),
+    action: z.string().max(80).optional(),
   })
   .refine(
     (value) =>
@@ -35,6 +95,7 @@ export const batchStatus = z.enum([
   'CONSUMED',
   'IN_STOCK',
   'DEPLETED',
+  'SHIPPED',
 ]);
 export const batchQuery = pagination.extend({
   kind: z.enum(['RAW', 'PRODUCT']).optional(),
@@ -47,6 +108,8 @@ export const operationResponse = z.object({
   balances: z.array(
     z.object({ batchId: z.uuid(), number: z.string(), quantity: z.string() }),
   ),
+  originalOperationId: z.uuid().optional(),
+  replacementOperationId: z.uuid().optional(),
 });
 export const batchResponse = z.object({
   id: z.uuid(),

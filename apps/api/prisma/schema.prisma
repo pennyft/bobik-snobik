@@ -253,6 +253,7 @@ model ShipmentItem {
 }
 
 model WriteOff {
+  number           String    @unique
   operationId   String    @id @map("operation_id") @db.Uuid
   operation     Operation @relation(fields: [operationId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   batchId       String    @map("batch_id") @db.Uuid
@@ -266,6 +267,7 @@ model WriteOff {
 }
 
 model Correction {
+  number                 String     @unique
   operationId            String     @id @map("operation_id") @db.Uuid
   operation              Operation  @relation("storno", fields: [operationId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   originalOperationId    String     @unique @map("original_operation_id") @db.Uuid

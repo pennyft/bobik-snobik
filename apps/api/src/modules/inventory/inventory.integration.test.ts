@@ -5,6 +5,7 @@ import { buildServer } from '../../app/server.js';
 import { hashPassword, temporaryPassword } from '../auth/password.js';
 import { roleLinks } from '../users/routes.js';
 import type { RoleCode } from '@prisma/client';
+import { businessDay } from './service.js';
 
 const ownerUrl = process.env.TEST_DATABASE_URL;
 const runtimeUrl = process.env.TEST_RUNTIME_DATABASE_URL;
@@ -26,7 +27,354 @@ type Posted = {
 };
 let producer: Session, colleague: Session, sales: Session, accountant: Session;
 let materialId: string, supplierId: string, productId: string, adminId: string;
+let admin: Session, customerId: string;
 const users: string[] = [];
+
+const ship = (...items: { batchId: string; weight: string }[]) => ({
+  customerId,
+  items,
+});
+const writeOff = (
+  batchId: string,
+  weight: string,
+  reason = 'Контроль качества',
+) => ({ batchId, weight, reason });
+const post = (
+  path: string,
+  session: Session,
+  payload: object,
+  key = randomUUID(),
+) => route('POST', path, session, payload, key);
+const stock = async (batchId: string) =>
+  (
+    await db.stockBalance.findUniqueOrThrow({ where: { batchId } })
+  ).quantity.toFixed(3);
+async function posted(response: Awaited<ReturnType<typeof post>>) {
+  expect(response.statusCode, response.body).toBe(201);
+  return response.json<Posted>();
+}
+async function output(weight = '500', effectiveDate?: string) {
+  if (effectiveDate) {
+    const raw = await posted(
+      await post('/admin/operations', admin, {
+        kind: 'RECEIPT',
+        payload: { ...receipt('3000'), effectiveDate },
+      }),
+    );
+    const run = await posted(
+      await post('/admin/operations', admin, {
+        kind: 'PRODUCTION',
+        payload: {
+          ...production(raw.balances[0]!.batchId, '3000', weight),
+          effectiveDate,
+        },
+      }),
+    );
+    return {
+      ...run,
+      batchId: run.balances[1]!.batchId,
+      receiptId: raw.operationId,
+    };
+  }
+  const raw = await receive('3000');
+  const run = await posted(
+    await post(
+      '/production',
+      producer,
+      production(raw.batchId, '3000', weight),
+    ),
+  );
+  return {
+    ...run,
+    batchId: run.balances[1]!.batchId,
+    receiptId: raw.operationId,
+  };
+}
+
+it('отгружает несколько партий атомарно, исключает дубли и повторное проведение', async () => {
+  const a = await output('450.003');
+  const b = await output('330.007');
+  const lineA = { batchId: a.batchId, weight: '200.002' };
+  const lineB = { batchId: b.batchId, weight: '100.001' };
+  expect(
+    (
+      await post(
+        '/shipments',
+        sales,
+        ship(lineA, { ...lineA, batchId: lineA.batchId.toUpperCase() }),
+      )
+    ).statusCode,
+  ).toBe(400);
+  expect(
+    (await post('/shipments', sales, ship(lineA, { ...lineB, weight: '999' })))
+      .statusCode,
+  ).toBe(409);
+  expect(await stock(a.batchId)).toBe('450.003');
+  expect(await stock(b.batchId)).toBe('330.007');
+  const key = randomUUID();
+  const first = await posted(
+    await post('/shipments', sales, ship(lineA, lineB), key),
+  );
+  expect(await stock(a.batchId)).toBe('250.001');
+  expect(await stock(b.batchId)).toBe('230.006');
+  const replay = await posted(
+    await post('/shipments', sales, ship(lineB, lineA), key),
+  );
+  expect(first).toEqual(replay);
+  expect(
+    (await route('GET', `/operations/by-key/${key}`, sales)).json(),
+  ).toEqual(first);
+  expect(
+    await db.shipmentItem.count({ where: { shipmentId: first.operationId } }),
+  ).toBe(2);
+  expect(
+    await db.notificationOutbox.count({
+      where: { operationId: first.operationId, type: 'SHIPMENT_POSTED' },
+    }),
+  ).toBe(1);
+  const list = await route(
+    'GET',
+    `/shipments?customerId=${customerId}&search=${encodeURIComponent(first.number)}`,
+    sales,
+  );
+  expect(list.json().items).toHaveLength(1);
+});
+
+it('конкурентные отгрузка и списание делят общий остаток без перерасхода', async () => {
+  const a = await output('300');
+  const results = await Promise.all([
+    post('/shipments', sales, ship({ batchId: a.batchId, weight: '200' })),
+    post('/write-offs', producer, writeOff(a.batchId, '200')),
+  ]);
+  expect(results.map((row) => row.statusCode).sort()).toEqual([201, 409]);
+  expect(await stock(a.batchId)).toBe('100.000');
+  expect(
+    (
+      await db.stockMovement.aggregate({
+        where: { batchId: a.batchId },
+        _sum: { delta: true },
+      })
+    )._sum.delta?.toFixed(3),
+  ).toBe('100.000');
+});
+
+it('проводит полный цикл и сохраняет аудит первоначального списания, сторно и замены', async () => {
+  const a = await output();
+  await posted(
+    await post(
+      '/shipments',
+      sales,
+      ship({ batchId: a.batchId, weight: '200' }),
+    ),
+  );
+  expect(
+    (
+      await post(
+        '/shipments',
+        sales,
+        ship({ batchId: a.batchId, weight: '400' }),
+      )
+    ).statusCode,
+  ).toBe(409);
+  expect(
+    (await post('/write-offs', producer, writeOff(a.batchId, '5', '  ')))
+      .statusCode,
+  ).toBe(400);
+  const original = await posted(
+    await post('/write-offs', producer, writeOff(a.batchId, '5')),
+  );
+  expect(await stock(a.batchId)).toBe('295.000');
+  const correction = {
+    originalOperationId: original.operationId,
+    reason: 'Уточнение результата взвешивания',
+    replacement: {
+      kind: 'WRITE_OFF',
+      payload: writeOff(a.batchId, '3', 'Уточнённый вес'),
+    },
+  };
+  const preview = await post('/corrections/preview', admin, correction);
+  expect(preview.statusCode, preview.body).toBe(200);
+  expect(preview.json()).toMatchObject({
+    preview: true,
+    balances: [{ quantity: '297.000' }],
+  });
+  expect(await stock(a.batchId)).toBe('295.000');
+  expect(
+    await db.correction.count({
+      where: { originalOperationId: original.operationId },
+    }),
+  ).toBe(0);
+  const bad = {
+    ...correction,
+    replacement: { kind: 'WRITE_OFF', payload: writeOff(a.batchId, '999') },
+  };
+  expect((await post('/corrections', admin, bad)).statusCode).toBe(409);
+  expect(await stock(a.batchId)).toBe('295.000');
+  const key = randomUUID();
+  const applied = await posted(
+    await post('/corrections', admin, correction, key),
+  );
+  expect(
+    await posted(await post('/corrections', admin, correction, key)),
+  ).toEqual(applied);
+  expect(
+    (await post('/corrections', admin, correction)).json().error.code,
+  ).toBe('ALREADY_REVERSED');
+  expect(await stock(a.batchId)).toBe('297.000');
+  const persisted = await db.correction.findUniqueOrThrow({
+    where: { operationId: applied.operationId },
+  });
+  expect(persisted.replacementOperationId).toBeTruthy();
+  expect(
+    await db.stockMovement.count({
+      where: { operationId: original.operationId },
+    }),
+  ).toBe(1);
+  expect(
+    (await route('GET', `/batches/${a.batchId}/history`, accountant))
+      .json()
+      .items.map((item: { kind: string }) => item.kind),
+  ).toEqual(['PRODUCTION', 'SHIPMENT', 'WRITE_OFF', 'CORRECTION', 'WRITE_OFF']);
+  expect(
+    (await route('GET', `/batches/${a.batchId}/history`, sales))
+      .json()
+      .items.map((item: { kind: string }) => item.kind),
+  ).toEqual(['SHIPMENT']);
+  const audit = await route(
+    'GET',
+    `/audit?action=CORRECTION_POSTED&actorId=${adminId}`,
+    accountant,
+  );
+  expect(audit.json().items).toContainEqual(
+    expect.objectContaining({
+      entityId: applied.operationId,
+      safeDetails: expect.objectContaining({
+        reason: correction.reason,
+        originalOperationId: original.operationId,
+      }),
+    }),
+  );
+});
+
+it('проверяет префиксные остатки при задней дате даже при положительном текущем остатке', async () => {
+  const day = (offset: number) =>
+    businessDay(new Date(Date.now() + offset * 86400000));
+  const a = await output('500', day(-4));
+  const shipment = await posted(
+    await post('/admin/operations', admin, {
+      kind: 'SHIPMENT',
+      payload: {
+        ...ship({ batchId: a.batchId, weight: '400' }),
+        effectiveDate: day(-2),
+      },
+    }),
+  );
+  const correction = await posted(
+    await post('/corrections', admin, {
+      originalOperationId: shipment.operationId,
+      reason: 'Возврат ошибочно проведённой операции',
+      effectiveDate: day(-1),
+    }),
+  );
+  expect(await stock(a.batchId)).toBe('500.000');
+  expect(
+    (
+      await db.operation.findUniqueOrThrow({
+        where: { id: correction.operationId },
+      })
+    ).effectiveDate
+      .toISOString()
+      .slice(0, 10),
+  ).toBe(day(-1));
+  const backdated = {
+    kind: 'WRITE_OFF',
+    payload: { ...writeOff(a.batchId, '200'), effectiveDate: day(-3) },
+  };
+  expect(
+    (await post('/admin/operations', admin, backdated)).json().error.code,
+  ).toBe('INSUFFICIENT_STOCK');
+  expect(await stock(a.batchId)).toBe('500.000');
+  expect(
+    (
+      await post('/admin/operations', admin, {
+        kind: 'WRITE_OFF',
+        payload: { ...writeOff(a.batchId, '1'), effectiveDate: day(-5) },
+      })
+    ).json().error.code,
+  ).toBe('INVALID_BATCH_DATE');
+  expect(
+    (
+      await post('/admin/operations', admin, {
+        kind: 'WRITE_OFF',
+        payload: { ...writeOff(a.batchId, '1'), effectiveDate: day(1) },
+      })
+    ).statusCode,
+  ).toBe(400);
+  expect(
+    (await post('/write-offs', producer, backdated.payload)).statusCode,
+  ).toBe(400);
+});
+
+it('отклоняет сторно зависимых партий и разграничивает историю и проведение', async () => {
+  const a = await output();
+  const correction = {
+    originalOperationId: a.receiptId,
+    reason: 'Проверка зависимой партии',
+  };
+  expect(
+    (await post('/corrections', admin, correction)).json().error.code,
+  ).toBe('DEPENDENT_OPERATIONS');
+  await posted(
+    await post(
+      '/shipments',
+      sales,
+      ship({ batchId: a.batchId, weight: '500' }),
+    ),
+  );
+  expect(
+    (await route('GET', `/batches/${a.batchId}`, sales)).json().status,
+  ).toBe('SHIPPED');
+  expect(
+    (
+      await post('/corrections', admin, {
+        ...correction,
+        originalOperationId: a.operationId,
+      })
+    ).json().error.code,
+  ).toBe('DEPENDENT_OPERATIONS');
+  expect(
+    (await post('/corrections', admin, { ...correction, reason: ' ' }))
+      .statusCode,
+  ).toBe(400);
+  expect(
+    (await post('/corrections/preview', accountant, correction)).statusCode,
+  ).toBe(403);
+  expect(
+    (
+      await post('/admin/operations', producer, {
+        kind: 'RECEIPT',
+        payload: receipt('1'),
+      })
+    ).statusCode,
+  ).toBe(403);
+  expect(
+    (
+      await post(
+        '/shipments',
+        accountant,
+        ship({ batchId: a.batchId, weight: '1' }),
+      )
+    ).statusCode,
+  ).toBe(403);
+  expect((await route('GET', '/shipments', producer)).statusCode).toBe(403);
+  expect((await route('GET', '/write-offs', sales)).statusCode).toBe(403);
+  expect((await route('GET', '/audit', sales)).statusCode).toBe(403);
+  expect(
+    (await route('GET', `/batches/${a.batchId}/history`, producer))
+      .json()
+      .items.map((item: { kind: string }) => item.kind),
+  ).toEqual(['PRODUCTION']);
+});
 const route = (
   method: 'GET' | 'POST',
   path: string,
@@ -112,7 +460,14 @@ beforeAll(async () => {
   colleague = (await actor('P', 'b')).session;
   sales = (await actor('S')).session;
   accountant = (await actor('B')).session;
-  adminId = (await actor('A')).id;
+  const administrator = await actor('A');
+  adminId = administrator.id;
+  admin = administrator.session;
+  customerId = (
+    await db.customer.create({
+      data: { name: `Получатель ${tag}`, nameNormalized: tag },
+    })
+  ).id;
   await db.pushSubscription.create({
     data: {
       userId: adminId,
@@ -146,6 +501,13 @@ afterAll(async () => {
     db.notificationOutbox.deleteMany({ where: { operationId: { in: ids } } }),
     db.pushSubscription.deleteMany({ where: { userId: { in: users } } }),
     db.stockMovement.deleteMany({ where: { operationId: { in: ids } } }),
+    db.correction.deleteMany({ where: { operationId: { in: ids } } }),
+    db.shipmentItem.deleteMany({ where: { shipmentId: { in: ids } } }),
+    db.shipment.deleteMany({ where: { operationId: { in: ids } } }),
+    db.writeOff.deleteMany({ where: { operationId: { in: ids } } }),
+    db.customer.deleteMany({
+      where: { id: { in: customerId ? [customerId] : [] } },
+    }),
     db.stockBalance.deleteMany({ where: { batchId: { in: batches } } }),
     db.receipt.deleteMany({ where: { operationId: { in: ids } } }),
     db.productionInput.deleteMany({ where: { runId: { in: ids } } }),

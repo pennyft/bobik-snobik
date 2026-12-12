@@ -12,7 +12,7 @@ import { api, RequestError, type Entry } from '../lib/api';
 import { ListControls, useList } from './access/admin';
 import { ActionForm, field, message } from './access/forms';
 
-type Batch = {
+export type Batch = {
   id: string;
   number: string;
   name: string;
@@ -34,6 +34,8 @@ type Movement = {
   delta: string;
   effectiveDate: string;
   actor: string;
+  reason?: string;
+  reversedBy?: string;
 };
 type Run = {
   operationId: string;
@@ -49,7 +51,7 @@ type Posted = {
 };
 type Intent = {
   key: string;
-  mode: 'receipts' | 'production';
+  mode: PostingMode;
   body: object;
   summary: string;
   uncertain?: boolean;
@@ -60,13 +62,29 @@ const statuses = {
   CONSUMED: 'Израсходована',
   IN_STOCK: 'На складе',
   DEPLETED: 'Остаток исчерпан',
+  SHIPPED: 'Отгружена',
 };
-const kg = (value: string) => `${value.replace('.', ',')} кг`;
-const displayDate = (value: string) => value.split('-').reverse().join('.');
+export const kg = (value: string) => `${value.replace('.', ',')} кг`;
+export const displayDate = (value: string) =>
+  value.split('-').reverse().join('.');
 const kindUrl = (kind: Batch['kind']) =>
   kind === 'RAW' ? '/raw-batches' : '/product-batches';
-const modeUrl = (mode: Intent['mode']) =>
-  mode === 'receipts' ? '/raw-batches/new' : '/production/new';
+export type PostingMode =
+  | 'receipts'
+  | 'production'
+  | 'shipments'
+  | 'write-offs'
+  | 'admin/operations'
+  | 'corrections';
+const modeUrl = (mode: PostingMode) =>
+  ({
+    receipts: '/raw-batches/new',
+    production: '/production/new',
+    shipments: '/shipments/new',
+    'write-offs': '/write-offs/new',
+    'admin/operations': '/admin/operations/new',
+    corrections: '/admin/corrections/new',
+  })[mode];
 const storage = createContext<{
   intent?: Intent;
   setIntent: (value?: Intent) => void;
@@ -131,7 +149,7 @@ export function Batches({
           <option value="">Все статусы</option>
           {(raw
             ? (['RECEIVED', 'IN_PROGRESS', 'CONSUMED'] as const)
-            : (['IN_STOCK', 'DEPLETED'] as const)
+            : (['IN_STOCK', 'DEPLETED', 'SHIPPED'] as const)
           ).map((value) => (
             <option key={value} value={value}>
               {statuses[value]}
@@ -173,9 +191,11 @@ function BatchList({ kind, status }: { kind: Batch['kind']; status: string }) {
 export function BatchDetail({
   canPost,
   canReadProduction,
+  canReadShipments = false,
 }: {
   canPost: boolean;
   canReadProduction: boolean;
+  canReadShipments?: boolean;
 }) {
   const { id } = useParams();
   const [batch, setBatch] = useState<Detail>();
@@ -242,7 +262,14 @@ export function BatchDetail({
           История выпуска по партии
         </Link>
       )}
-      {canReadProduction && <History key={batch.id} batchId={batch.id} />}
+      {canReadShipments && batch.kind === 'PRODUCT' && (
+        <p>
+          <Link to={`/shipments?batchId=${batch.id}`}>Отгрузки по партии</Link>
+        </p>
+      )}
+      {(canReadProduction || canReadShipments) && (
+        <History key={batch.id} batchId={batch.id} />
+      )}
     </>
   );
 }
@@ -284,8 +311,20 @@ function History({ batchId }: { batchId: string }) {
         {list.result?.items.map((row) => (
           <li key={row.id}>
             {displayDate(row.effectiveDate)} ·{' '}
-            {row.kind === 'RECEIPT' ? 'Приём' : 'Выпуск'} {row.number} ·{' '}
-            {kg(row.delta)} · {row.actor}
+            {
+              (
+                {
+                  RECEIPT: 'Приём',
+                  PRODUCTION: 'Выпуск',
+                  SHIPMENT: 'Отгрузка',
+                  WRITE_OFF: 'Списание',
+                  CORRECTION: 'Сторно',
+                } as Record<string, string>
+              )[row.kind]
+            }{' '}
+            {row.number} · {kg(row.delta)} · {row.actor}
+            {row.reason && ` · Причина: ${row.reason}`}
+            {row.reversedBy && ` · Сторнировано: ${row.reversedBy}`}
           </li>
         ))}
       </ul>
@@ -383,22 +422,26 @@ function Runs({ filter }: { filter: URLSearchParams }) {
   );
 }
 
-function Picker<T extends { id: string }>({
+export function Picker<T extends { id: string }>({
   path,
   label,
   name,
   title,
   initial,
+  eligible,
 }: {
   path: string;
   label: string;
   name: string;
   title: (item: T) => string;
   initial?: T;
+  eligible?: (item: T) => boolean;
 }) {
   const list = useList<T>(path);
   const [chosen, setChosen] = useState(initial);
-  const options = list.result?.items ?? [];
+  const options = (list.result?.items ?? []).filter(
+    (item) => !eligible || eligible(item),
+  );
   const available =
     chosen && !options.some((option) => option.id === chosen.id)
       ? [chosen, ...options]
@@ -445,7 +488,7 @@ function Picker<T extends { id: string }>({
   );
 }
 
-const weight = (values: FormData, name: string) => {
+export const weight = (values: FormData, name: string) => {
   const result = weightSchema.safeParse(
     normalizeWeightInput(field(values, name)),
   );
@@ -455,11 +498,23 @@ const weight = (values: FormData, name: string) => {
     );
   return result.data;
 };
-const directoryTitle = (entry: Entry) => entry.name;
-const batchTitle = (batch: Batch) =>
+export const directoryTitle = (entry: Entry) => entry.name;
+export const batchTitle = (batch: Batch) =>
   `${batch.number} · ${batch.name} · остаток ${kg(batch.quantity)}`;
 
-export function PostStock({ mode }: { mode: Intent['mode'] }) {
+export function PostingForm({
+  mode,
+  title,
+  note,
+  children,
+  prepare,
+}: {
+  mode: PostingMode;
+  title: string;
+  note?: string;
+  children: ReactNode;
+  prepare: (values: FormData) => Promise<{ body: object; summary: string }>;
+}) {
   const context = useContext(storage);
   if (!context) throw new Error('Inventory state unavailable');
   const { intent, setIntent } = context;
@@ -469,9 +524,6 @@ export function PostStock({ mode }: { mode: Intent['mode'] }) {
   const [online, setOnline] = useState(navigator.onLine);
   const [editingKey, setEditingKey] = useState(0);
   const posting = useRef(false);
-  const [params] = useSearchParams();
-  const sourceId = mode === 'production' ? params.get('batchId') : null;
-  const [preselected, setPreselected] = useState<Batch>();
   useEffect(() => {
     const changed = () => setOnline(navigator.onLine);
     window.addEventListener('online', changed);
@@ -481,23 +533,6 @@ export function PostStock({ mode }: { mode: Intent['mode'] }) {
       window.removeEventListener('offline', changed);
     };
   }, []);
-  useEffect(() => {
-    setPreselected(undefined);
-    if (!sourceId) return;
-    let active = true;
-    void api<Batch>(`/batches/${sourceId}`)
-      .then((batch) => {
-        if (active && batch.kind === 'RAW' && batch.status !== 'CONSUMED')
-          setPreselected(batch);
-      })
-      .catch((reason) => {
-        if (active) setError(message(reason));
-      });
-    return () => {
-      active = false;
-    };
-  }, [sourceId]);
-  const raw = mode === 'receipts';
   if (intent && intent.mode !== mode)
     return (
       <p>
@@ -535,8 +570,8 @@ export function PostStock({ mode }: { mode: Intent['mode'] }) {
   }
   return (
     <>
-      <h1>{raw ? 'Приём сырья' : 'Выпуск продукции'}</h1>
-      <p>Дата проведения — текущий день по Минску.</p>
+      <h1>{title}</h1>
+      {note && <p>{note}</p>}
       {posted && (
         <section className="panel" role="status">
           <h2>Проведено: {posted.number}</h2>
@@ -562,82 +597,12 @@ export function PostStock({ mode }: { mode: Intent['mode'] }) {
           <ActionForm
             label="Проверить данные"
             action={async (values) => {
-              const first = weight(values, 'weight');
-              let summary = `Принять ${kg(first)} · ${field(values, 'materialLabel')}. Поставщик: ${field(values, 'supplierLabel')}.`;
-              let body: object;
-              if (raw)
-                body = {
-                  materialTypeId: field(values, 'material'),
-                  supplierId: field(values, 'supplier'),
-                  weight: first,
-                };
-              else {
-                const output = weight(values, 'output');
-                summary = `Расход: ${kg(first)} · ${field(values, 'batchLabel')}. Выпуск: ${kg(output)} · ${field(values, 'productLabel')}.`;
-                body = {
-                  inputs: [{ batchId: field(values, 'batch'), weight: first }],
-                  outputs: [
-                    { productTypeId: field(values, 'product'), weight: output },
-                  ],
-                };
-              }
+              const { body, summary } = await prepare(values);
               setError('');
               setIntent({ key: crypto.randomUUID(), mode, body, summary });
             }}
           >
-            {raw ? (
-              <>
-                <Picker
-                  path="/directories/material-types"
-                  label="Вид сырья"
-                  name="material"
-                  title={directoryTitle}
-                />
-                <Picker
-                  path="/directories/suppliers"
-                  label="Поставщик"
-                  name="supplier"
-                  title={directoryTitle}
-                />
-              </>
-            ) : (
-              <>
-                <Picker
-                  key={preselected?.id ?? 'available'}
-                  path="/batches?kind=RAW&available=true"
-                  label="Партия сырья"
-                  name="batch"
-                  title={batchTitle}
-                  initial={preselected}
-                />
-                <Picker
-                  path="/directories/product-types"
-                  label="Вид продукции"
-                  name="product"
-                  title={directoryTitle}
-                />
-              </>
-            )}
-            <label>
-              {raw ? 'Вес сырья, кг' : 'Расход сырья, кг'}
-              <input
-                name="weight"
-                inputMode="decimal"
-                required
-                maxLength={16}
-              />
-            </label>
-            {!raw && (
-              <label>
-                Вес выпуска, кг
-                <input
-                  name="output"
-                  inputMode="decimal"
-                  required
-                  maxLength={16}
-                />
-              </label>
-            )}
+            {children}
           </ActionForm>
         </section>
       )}
@@ -679,5 +644,101 @@ export function PostStock({ mode }: { mode: Intent['mode'] }) {
         </p>
       )}
     </>
+  );
+}
+
+export function PostStock({ mode }: { mode: 'receipts' | 'production' }) {
+  const [params] = useSearchParams();
+  const sourceId = mode === 'production' ? params.get('batchId') : null;
+  const [preselected, setPreselected] = useState<Batch>();
+  useEffect(() => {
+    setPreselected(undefined);
+    if (!sourceId) return;
+    let active = true;
+    void api<Batch>(`/batches/${sourceId}`)
+      .then((batch) => {
+        if (active && batch.kind === 'RAW' && batch.status !== 'CONSUMED')
+          setPreselected(batch);
+      })
+      .catch(() => {
+        if (active) setPreselected(undefined);
+      });
+    return () => {
+      active = false;
+    };
+  }, [sourceId]);
+  const raw = mode === 'receipts';
+  return (
+    <PostingForm
+      mode={mode}
+      title={raw ? 'Приём сырья' : 'Выпуск продукции'}
+      note="Дата проведения — текущий день по Минску."
+      prepare={async (values) => {
+        const first = weight(values, 'weight');
+        let summary = `Принять ${kg(first)} · ${field(values, 'materialLabel')}. Поставщик: ${field(values, 'supplierLabel')}.`;
+        let body: object;
+        if (raw)
+          body = {
+            materialTypeId: field(values, 'material'),
+            supplierId: field(values, 'supplier'),
+            weight: first,
+          };
+        else {
+          const output = weight(values, 'output');
+          summary = `Расход: ${kg(first)} · ${field(values, 'batchLabel')}. Выпуск: ${kg(output)} · ${field(values, 'productLabel')}.`;
+          body = {
+            inputs: [{ batchId: field(values, 'batch'), weight: first }],
+            outputs: [
+              { productTypeId: field(values, 'product'), weight: output },
+            ],
+          };
+        }
+        return { body, summary };
+      }}
+    >
+      {raw ? (
+        <>
+          <Picker
+            path="/directories/material-types"
+            label="Вид сырья"
+            name="material"
+            title={directoryTitle}
+          />
+          <Picker
+            path="/directories/suppliers"
+            label="Поставщик"
+            name="supplier"
+            title={directoryTitle}
+          />
+        </>
+      ) : (
+        <>
+          <Picker
+            key={preselected?.id ?? 'available'}
+            path="/batches?kind=RAW&available=true"
+            label="Партия сырья"
+            name="batch"
+            title={batchTitle}
+            initial={preselected}
+          />
+          <Picker
+            path="/directories/product-types"
+            label="Вид продукции"
+            name="product"
+            title={directoryTitle}
+          />
+        </>
+      )}
+      <label>
+        {raw ? 'Вес сырья, кг' : 'Расход сырья, кг'}
+        <input name="weight" inputMode="decimal" required maxLength={16} />
+      </label>
+      {!raw && (
+        <label>
+          Вес выпуска, кг
+          <input name="output" inputMode="decimal" required maxLength={16} />
+        </label>
+      )}
+    </PostingForm>
   );
 }

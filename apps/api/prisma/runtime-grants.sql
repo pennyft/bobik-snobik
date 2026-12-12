@@ -12,11 +12,13 @@ GRANT DELETE ON sessions TO :"runtime_role";
 GRANT INSERT, DELETE ON user_roles TO :"runtime_role";
 GRANT INSERT ON audit_logs TO :"runtime_role";
 GRANT INSERT ON batches, operations, receipts, production_runs, production_inputs,
-  production_outputs, stock_movements, notification_outbox TO :"runtime_role";
+  production_outputs, stock_movements, notification_outbox, shipments, shipment_items,
+  write_offs, corrections TO :"runtime_role";
 -- Row locking requires UPDATE on at least one column; a trigger denies batch edits.
 GRANT UPDATE (id) ON batches TO :"runtime_role";
 GRANT INSERT ON stock_balances, idempotency_keys TO :"runtime_role";
 GRANT UPDATE (quantity, updated_at) ON stock_balances TO :"runtime_role";
 GRANT UPDATE (response_status, response_body) ON idempotency_keys TO :"runtime_role";
-GRANT USAGE ON SEQUENCE raw_batch_number_seq, product_batch_number_seq TO :"runtime_role";
+GRANT USAGE ON SEQUENCE raw_batch_number_seq, product_batch_number_seq, shipment_number_seq,
+  write_off_number_seq, correction_number_seq TO :"runtime_role";
 COMMIT;

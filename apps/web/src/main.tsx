@@ -10,6 +10,14 @@ import {
 } from 'react-router';
 import { api, RequestError, type User } from './lib/api';
 import {
+  AuditHistory,
+  BackdateForm,
+  CorrectionForm,
+  Corrections,
+  DocumentHistory,
+  ExpenseForm,
+} from './features/stock-documents';
+import {
   BatchDetail,
   Batches,
   InventoryState,
@@ -138,6 +146,9 @@ function App() {
   );
   const directoryPath = admin ? '/admin/directories' : '/directories';
   const canPost = account?.roles.includes('P') ?? false;
+  const canShip = account?.roles.includes('S') ?? false;
+  const canAudit = admin || (account?.roles.includes('B') ?? false);
+  const canReadShipments = canShip || canAudit;
   const canReadProduction =
     canPost || admin || (account?.roles.includes('B') ?? false);
   const profile = (
@@ -190,6 +201,14 @@ function App() {
               {canReadProduction && <NavLink to="/raw-batches">Сырьё</NavLink>}
               <NavLink to="/product-batches">Продукция</NavLink>
               {canReadProduction && <NavLink to="/production">Выпуск</NavLink>}
+              {canReadShipments && <NavLink to="/shipments">Отгрузки</NavLink>}
+              {canReadProduction && (
+                <NavLink to="/write-offs">Списания</NavLink>
+              )}
+              {admin && (
+                <NavLink to="/admin/corrections">Корректировки</NavLink>
+              )}
+              {canAudit && <NavLink to="/audit">Аудит</NavLink>}
               <NavLink to="/profile">Профиль</NavLink>
             </nav>
           )}
@@ -313,6 +332,7 @@ function App() {
                     <BatchDetail
                       canPost={canPost}
                       canReadProduction={canReadProduction}
+                      canReadShipments={canReadShipments}
                     />
                   }
                 />
@@ -335,6 +355,70 @@ function App() {
                       denied
                     )
                   }
+                />
+                <Route
+                  path="/shipments"
+                  element={
+                    canReadShipments ? (
+                      <DocumentHistory
+                        key="shipments"
+                        kind="shipments"
+                        canPost={canShip}
+                      />
+                    ) : (
+                      denied
+                    )
+                  }
+                />
+                <Route
+                  path="/shipments/new"
+                  element={
+                    canShip ? (
+                      <ExpenseForm key="shipment" kind="SHIPMENT" />
+                    ) : (
+                      denied
+                    )
+                  }
+                />
+                <Route
+                  path="/write-offs"
+                  element={
+                    canReadProduction ? (
+                      <DocumentHistory
+                        key="write-offs"
+                        kind="write-offs"
+                        canPost={canPost}
+                      />
+                    ) : (
+                      denied
+                    )
+                  }
+                />
+                <Route
+                  path="/write-offs/new"
+                  element={
+                    canPost ? (
+                      <ExpenseForm key="write-off" kind="WRITE_OFF" />
+                    ) : (
+                      denied
+                    )
+                  }
+                />
+                <Route
+                  path="/admin/corrections"
+                  element={admin ? <Corrections /> : denied}
+                />
+                <Route
+                  path="/admin/corrections/new"
+                  element={admin ? <CorrectionForm /> : denied}
+                />
+                <Route
+                  path="/admin/operations/new"
+                  element={admin ? <BackdateForm /> : denied}
+                />
+                <Route
+                  path="/audit"
+                  element={canAudit ? <AuditHistory /> : denied}
                 />
                 <Route path="/profile" element={profile} />
                 <Route

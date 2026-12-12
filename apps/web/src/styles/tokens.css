@@ -158,7 +158,8 @@ label {
   gap: 4px;
 }
 input:not([type='checkbox']),
-select {
+select,
+textarea {
   width: 100%;
   max-width: 32rem;
   min-height: 44px;
@@ -215,6 +216,15 @@ summary {
   list-style: none;
   padding: 0;
 }
+.stock-line {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
+}
+.audit-details {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .stock-picker {
   min-width: 0;
 }
@@ -229,8 +239,13 @@ summary {
   nav {
     position: sticky;
     bottom: 0;
+    flex-wrap: nowrap;
+    overflow-x: auto;
     border-top: 1px solid var(--border);
     padding-bottom: max(8px, env(safe-area-inset-bottom));
+  }
+  nav a {
+    flex: none;
   }
 }
 @media (min-width: 1024px) {

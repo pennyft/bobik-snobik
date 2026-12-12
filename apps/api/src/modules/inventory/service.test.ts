@@ -1,8 +1,37 @@
 import { expect, it } from 'vitest';
 import { businessDay } from './service.js';
-import { productionBody, receiptBody } from './contracts.js';
+import {
+  correctionBody,
+  productionBody,
+  receiptBody,
+  shipmentBody,
+  writeOffBody,
+} from './contracts.js';
 
 const id = 'e13bab07-442a-4702-86f5-e15ec0251a10';
+it('validates reasons and prevents duplicate or oversized shipment items', () => {
+  const item = { batchId: id, weight: '0.001' };
+  expect(
+    shipmentBody.safeParse({ customerId: id, items: [item] }).success,
+  ).toBe(true);
+  expect(
+    shipmentBody.safeParse({
+      customerId: id,
+      items: [item, { ...item, batchId: id.toUpperCase() }],
+    }).success,
+  ).toBe(false);
+  expect(
+    shipmentBody.safeParse({ customerId: id, items: Array(101).fill(item) })
+      .success,
+  ).toBe(false);
+  expect(writeOffBody.safeParse({ ...item, reason: '   ' }).success).toBe(
+    false,
+  );
+  expect(
+    correctionBody.safeParse({ originalOperationId: id, reason: ' '.repeat(6) })
+      .success,
+  ).toBe(false);
+});
 it('uses the Minsk business date across the UTC boundary', () => {
   expect(businessDay(new Date('2026-12-31T20:59:59.999Z'))).toBe('2026-12-31');
   expect(businessDay(new Date('2026-12-31T21:00:00.000Z'))).toBe('2027-01-01');
