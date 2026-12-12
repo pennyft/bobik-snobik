@@ -1,10 +1,26 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
 test.describe.configure({ mode: 'serial' });
 let producer: { login: string; temporary: string; password?: string };
 let administrator: { login: string; password: string };
 let firstProduct: string;
+
+async function section(page: Page, name: string) {
+  const primary = page.getByRole('navigation', {
+    name: 'Разделы приложения',
+    exact: true,
+  });
+  const link = primary.getByRole('link', { name, exact: true });
+  if (await link.isVisible()) await link.click();
+  else {
+    await primary.getByRole('button', { name: 'Ещё' }).click();
+    await page
+      .getByRole('navigation', { name: 'Дополнительные разделы' })
+      .getByRole('link', { name, exact: true })
+      .click();
+  }
+}
 
 test('администратор входит, меняет пароль, управляет сотрудником и справочником', async ({
   page,
@@ -30,7 +46,7 @@ test('администратор входит, меняет пароль, упр
   await page.getByRole('button', { name: 'Сменить пароль' }).click();
   await expect(page.getByRole('navigation')).toBeVisible();
 
-  await page.getByRole('link', { name: 'Сотрудники' }).click();
+  await section(page, 'Сотрудники');
   const staff = `test-${randomUUID()}`;
   const createUser = page
     .locator('section')
@@ -49,7 +65,7 @@ test('администратор входит, меняет пароль, упр
   };
   await page.getByRole('button', { name: 'Скрыть пароль' }).click();
 
-  await page.getByRole('link', { name: 'Справочники' }).click();
+  await section(page, 'Справочники');
   const directory = `Тестовый справочник ${randomUUID()}`;
   const createRow = page
     .locator('section')
@@ -58,8 +74,9 @@ test('администратор входит, меняет пароль, упр
   await createRow.getByRole('button', { name: 'Добавить' }).click();
   await page.getByLabel('Поиск').fill(directory);
   const row = page
-    .locator('section')
-    .filter({ has: page.getByRole('heading', { name: directory }) });
+    .locator('details.record-editor')
+    .filter({ hasText: directory });
+  await row.locator('summary').click();
   await row.getByLabel('Активна').uncheck();
   await row.getByRole('button', { name: 'Сохранить запись' }).click();
   await expect(row.getByText('В архиве')).toBeVisible();
@@ -91,6 +108,11 @@ test('принимает сырьё, проводит выпуск и восст
   await page
     .getByRole('combobox', { name: 'Поставщик', exact: true })
     .selectOption({ label: 'Тестовый поставщик' });
+  await page.getByLabel('Вес сырья, кг').fill('0,0001');
+  await page.getByRole('button', { name: 'Проверить данные' }).click();
+  await expect(page.getByRole('alert')).toContainText(
+    'с точностью до трёх знаков',
+  );
   await page.getByLabel('Вес сырья, кг').fill('5,003');
   await page.getByRole('button', { name: 'Проверить данные' }).click();
   await page.getByRole('button', { name: 'Провести', exact: true }).click();
@@ -186,7 +208,7 @@ test('отгружает две партии, списывает, показыв
   await expect(product).toBeVisible();
   const secondProduct = (await product.innerText()).split(': ')[1]!;
 
-  await page.getByRole('link', { name: 'Отгрузки', exact: true }).click();
+  await section(page, 'Отгрузки');
   await page.getByRole('link', { name: 'Новая отгрузка' }).click();
   await page
     .getByRole('combobox', { name: 'Получатель', exact: true })
@@ -219,7 +241,7 @@ test('отгружает две партии, списывает, показыв
     page.getByText(`${secondProduct}: остаток 2,000 кг`),
   ).toBeVisible();
 
-  await page.getByRole('link', { name: 'Списания', exact: true }).click();
+  await section(page, 'Списания');
   await page.getByRole('link', { name: 'Новое списание' }).click();
   const batch = page.getByRole('combobox', { name: 'Партия', exact: true });
   await batch.selectOption(
@@ -239,7 +261,7 @@ test('отгружает две партии, списывает, показыв
   await page.getByLabel('Логин').fill(administrator.login);
   await page.getByLabel('Пароль', { exact: true }).fill(administrator.password);
   await page.getByRole('button', { name: 'Войти' }).click();
-  await page.getByRole('link', { name: 'Корректировки', exact: true }).click();
+  await section(page, 'Корректировки');
   await page.getByRole('link', { name: 'Оформить корректировку' }).click();
   const source = page.getByRole('combobox', {
     name: 'Исходная операция',
@@ -266,4 +288,118 @@ test('отгружает две партии, списывает, показыв
   ).toBeVisible();
   await expect(page.getByText(/Списание .*Контроль качества/)).toBeVisible();
   await expect(page.getByText(/Сторно .*Повторное взвешивание/)).toBeVisible();
+});
+
+test('показывает кабинеты по ролям и сохраняет объединённые права при переключении', async ({
+  page,
+  browser,
+}, info) => {
+  await page.setViewportSize({ width: 1280, height: 860 });
+  async function signIn(target: Page, login: string, password: string) {
+    await target.goto('/login');
+    await target.getByLabel('Логин').fill(login);
+    await target.getByLabel('Пароль', { exact: true }).fill(password);
+    await target.getByRole('button', { name: 'Войти' }).click();
+  }
+  await signIn(page, administrator.login, administrator.password);
+  await expect(
+    page.getByRole('heading', { name: 'Администрирование', exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole('heading', { name: 'Последние операции' }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole('link', { name: 'Приём сырья', exact: true }),
+  ).toHaveCount(0);
+  if (process.env.CAPTURE_REDESIGN === '1') {
+    await expect(
+      page.getByRole('table', { name: 'Последние операции' }),
+    ).toBeVisible();
+    await page.screenshot({
+      path: info.outputPath('desktop.png'),
+      fullPage: true,
+    });
+  }
+  await page.setViewportSize({ width: 768, height: 820 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
+    768,
+  );
+  await page.setViewportSize({ width: 1280, height: 860 });
+  const origin = new URL(page.url()).origin;
+  const csrf = await (await page.request.get('/api/v1/auth/csrf')).json();
+  for (const [role, cabin, action, deniedRoute] of [
+    ['P', 'Производство', 'Приём сырья', '/shipments'],
+    ['S', 'Отгрузки', 'Создать отгрузку', '/raw-batches'],
+    ['B', 'Бухгалтерия', 'История отгрузок', '/admin/users'],
+  ]) {
+    const login = `workspace-${randomUUID()}`;
+    const created = await page.request.post('/api/v1/users', {
+      headers: { origin, 'x-csrf-token': csrf.csrfToken },
+      data: { login, displayName: `Проверка ${role}`, roles: [role] },
+    });
+    expect(created.status()).toBe(201);
+    const { temporaryPassword } = await created.json();
+    const context = await browser.newContext({
+      baseURL: origin,
+      viewport: { width: 320, height: 740 },
+    });
+    try {
+      const target = await context.newPage();
+      await signIn(target, login, temporaryPassword);
+      await target.getByLabel('Текущий пароль').fill(temporaryPassword);
+      await target
+        .getByLabel('Новый пароль')
+        .fill(randomBytes(24).toString('base64url'));
+      await target.getByRole('button', { name: 'Сменить пароль' }).click();
+      await target
+        .getByRole('navigation', { name: 'Разделы приложения' })
+        .getByRole('link', { name: 'Главная', exact: true })
+        .click();
+      await expect(
+        target.getByRole('heading', { name: cabin, exact: true }),
+      ).toBeVisible();
+      await expect(
+        target.getByRole('link', { name: action, exact: true }),
+      ).toBeVisible();
+      if (role === 'P') {
+        await expect(
+          target.getByRole('heading', { name: 'Последние операции' }),
+        ).toHaveCount(0);
+        if (process.env.CAPTURE_REDESIGN === '1')
+          await target.screenshot({
+            path: info.outputPath('mobile.png'),
+            fullPage: true,
+          });
+      }
+      expect(
+        await target.evaluate(() => document.documentElement.scrollWidth),
+      ).toBe(320);
+      await target.goto(deniedRoute);
+      await expect(
+        target.getByRole('heading', { name: 'Доступ запрещён' }),
+      ).toBeVisible();
+    } finally {
+      await context.close();
+    }
+  }
+  await page.goto('/profile');
+  await page.getByRole('button', { name: 'Выйти' }).click();
+  await expect(
+    page.getByRole('heading', { name: 'Вход', exact: true }),
+  ).toBeVisible();
+  await signIn(page, producer.login, producer.password!);
+  await expect(
+    page.getByRole('heading', { name: 'Производство', exact: true }),
+  ).toBeVisible();
+  await page
+    .getByRole('combobox', { name: 'Рабочий кабинет' })
+    .selectOption('S');
+  await expect(
+    page.getByRole('heading', { name: 'Отгрузки', exact: true }),
+  ).toBeVisible();
+  await page
+    .getByRole('navigation', { name: 'Разделы приложения' })
+    .getByRole('link', { name: 'Сырьё' })
+    .click();
+  await expect(page.getByRole('link', { name: 'Принять сырьё' })).toBeVisible();
 });

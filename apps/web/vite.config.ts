@@ -1,6 +1,7 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
+const apiOrigin = `http://127.0.0.1:${process.env.BOBIK_API_PORT ?? '3001'}`;
 export default defineConfig({
   plugins: [
     react(),
@@ -13,8 +14,8 @@ export default defineConfig({
         start_url: '/',
         scope: '/',
         display: 'standalone',
-        theme_color: '#166534',
-        background_color: '#F8FAFC',
+        theme_color: '#F7F6F2',
+        background_color: '#F7F6F2',
         icons: [192, 512].map((size) => ({
           src: `/icon-${size}.png`,
           sizes: `${size}x${size}`,
@@ -32,8 +33,8 @@ export default defineConfig({
   server: {
     host: '127.0.0.1',
     proxy: {
-      '/health': 'http://127.0.0.1:3001',
-      '/api': 'http://127.0.0.1:3001',
+      '/health': apiOrigin,
+      '/api': apiOrigin,
     },
   },
 });

@@ -1,6 +1,15 @@
 import { useEffect, useState } from 'react';
+import { ChevronDown, Search } from 'lucide-react';
+import { DataTable, SectionHeading } from '../../components/workspace';
 import { api, type Page, type User, type Entry } from '../../lib/api';
-import { ActionForm, field, message, Roles } from './forms';
+import {
+  ActionForm,
+  field,
+  labels,
+  message,
+  RequiredField,
+  Roles,
+} from './forms';
 
 export const directories = {
   'material-types': 'Виды сырья',
@@ -11,8 +20,17 @@ export const directories = {
 type Directory = keyof typeof directories;
 
 export function useList<T>(path: string) {
-  const [page, setPage] = useState(1);
-  const [search, setSearch] = useState('');
+  const [view, setView] = useState<{
+    path: string;
+    page: number;
+    search: string;
+  }>();
+  const [endpoint, queryString] = path.split('?');
+  const page = view?.path === path ? view.page : 1;
+  const search =
+    view?.path === path
+      ? view.search
+      : (new URLSearchParams(queryString).get('search') ?? '');
   const [revision, setRevision] = useState(0);
   const [result, setResult] = useState<Page<T>>();
   const [error, setError] = useState('');
@@ -20,8 +38,10 @@ export function useList<T>(path: string) {
     let ignore = false;
     setResult(undefined);
     setError('');
-    const query = new URLSearchParams({ page: String(page), search });
-    void api<Page<T>>(`${path}${path.includes('?') ? '&' : '?'}${query}`)
+    const query = new URLSearchParams(queryString);
+    query.set('page', String(page));
+    query.set('search', search);
+    void api<Page<T>>(`${endpoint}?${query}`)
       .then((value) => {
         if (!ignore) setResult(value);
       })
@@ -31,14 +51,14 @@ export function useList<T>(path: string) {
     return () => {
       ignore = true;
     };
-  }, [path, page, search, revision]);
+  }, [endpoint, queryString, path, page, search, revision]);
   return {
     result,
     error,
     page,
-    setPage,
+    setPage: (next: number) => setView({ path, page: next, search }),
     search,
-    setSearch,
+    setSearch: (next: string) => setView({ path, page: 1, search: next }),
     reload: () => setRevision((value) => value + 1),
   };
 }
@@ -51,15 +71,14 @@ export function ListControls<T>({
   const { result, error, page, setPage, search, setSearch, reload } = list;
   return (
     <>
-      <label>
-        Поиск
+      <label className="list-search">
+        <span className="sr-only">Поиск</span>
+        <Search size={18} aria-hidden="true" />
         <input
           type="search"
+          placeholder="Поиск"
           value={search}
-          onChange={(event) => {
-            setPage(1);
-            setSearch(event.target.value);
-          }}
+          onChange={(event) => setSearch(event.target.value)}
         />
       </label>
       {error && (
@@ -72,8 +91,14 @@ export function ListControls<T>({
           </button>
         </>
       )}
-      {!result && !error && <p role="status">Загрузка…</p>}
-      {result && !result.items.length && <p>Записей нет</p>}
+      {!result && !error && (
+        <p className="list-notice" role="status">
+          Загрузка…
+        </p>
+      )}
+      {result && !result.items.length && (
+        <p className="list-notice">Записей нет</p>
+      )}
       {result && (page > 1 || page * result.pageSize < result.total) && (
         <div className="toolbar">
           <button
@@ -110,20 +135,22 @@ export function DirectoryScreen({
   const type = allowed.includes(selected) ? selected : (allowed[0] ?? selected);
   return (
     <>
-      <h1>Справочники</h1>
-      <label>
-        Справочник
-        <select
-          value={type}
-          onChange={(event) => setSelected(event.target.value as Directory)}
-        >
-          {allowed.map((key) => (
-            <option key={key} value={key}>
-              {directories[key]}
-            </option>
-          ))}
-        </select>
-      </label>
+      <SectionHeading title="Справочники" />
+      <div className="list-filters">
+        <label>
+          Справочник
+          <select
+            value={type}
+            onChange={(event) => setSelected(event.target.value as Directory)}
+          >
+            {allowed.map((key) => (
+              <option key={key} value={key}>
+                {directories[key]}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
       <DirectoryList key={type} type={type} manage={manage} />
     </>
   );
@@ -135,7 +162,7 @@ function DirectoryList({ type, manage }: { type: Directory; manage: boolean }) {
   return (
     <>
       {manage && (
-        <section className="panel">
+        <section className="panel record-create">
           <h2>Новая запись</h2>
           <ActionForm
             label="Добавить"
@@ -144,50 +171,75 @@ function DirectoryList({ type, manage }: { type: Directory; manage: boolean }) {
               list.reload();
             }}
           >
-            <label>
-              Название
+            <RequiredField label="Название">
               <input name="name" required maxLength={120} />
-            </label>
+            </RequiredField>
           </ActionForm>
         </section>
       )}
       <ListControls list={list} />
-      {list.result?.items.map((row) => (
-        <section className="panel" key={row.id}>
-          <h2>{row.name}</h2>
-          <p>{row.active ? 'Активна' : 'В архиве'}</p>
-          {manage && (
-            <ActionForm
-              label="Сохранить запись"
-              action={async (values) => {
-                await api(`${path}/${row.id}`, 'PATCH', {
-                  name: field(values, 'name'),
-                  active: values.has('active'),
-                });
-                list.reload();
-              }}
-            >
-              <label>
-                Название
-                <input
-                  name="name"
-                  required
-                  maxLength={120}
-                  defaultValue={row.name}
-                />
-              </label>
-              <label className="check">
-                <input
-                  name="active"
-                  type="checkbox"
-                  defaultChecked={row.active}
-                />
-                Активна
-              </label>
-            </ActionForm>
-          )}
-        </section>
-      ))}
+      {manage ? (
+        <div className="records">
+          {list.result?.items.map((row) => (
+            <details className="record-editor" key={row.id}>
+              <summary>
+                <span>
+                  <strong>{row.name}</strong>
+                  <small className="record-meta">
+                    {row.active ? 'Активна' : 'В архиве'}
+                  </small>
+                </span>
+                <ChevronDown size={18} aria-hidden="true" />
+              </summary>
+              <ActionForm
+                label="Сохранить запись"
+                action={async (values) => {
+                  await api(`${path}/${row.id}`, 'PATCH', {
+                    name: field(values, 'name'),
+                    active: values.has('active'),
+                  });
+                  list.reload();
+                }}
+              >
+                <label>
+                  Название
+                  <input
+                    name="name"
+                    required
+                    maxLength={120}
+                    defaultValue={row.name}
+                  />
+                </label>
+                <label className="check">
+                  <input
+                    name="active"
+                    type="checkbox"
+                    defaultChecked={row.active}
+                  />
+                  Активна
+                </label>
+              </ActionForm>
+            </details>
+          ))}
+        </div>
+      ) : (
+        <DataTable
+          label={directories[type]}
+          rows={list.result?.items ?? []}
+          identify={(row) => row.id}
+          columns={[
+            { label: 'Название', cell: (row) => row.name },
+            {
+              label: 'Статус',
+              cell: (row) => (
+                <span className="status-chip">
+                  {row.active ? 'Активна' : 'В архиве'}
+                </span>
+              ),
+            },
+          ]}
+        />
+      )}
     </>
   );
 }
@@ -201,8 +253,8 @@ export function UsersScreen({
   const [password, setPassword] = useState<{ login: string; value: string }>();
   return (
     <>
-      <h1>Сотрудники</h1>
-      <section className="panel">
+      <SectionHeading title="Сотрудники" />
+      <section className="panel record-create">
         <h2>Новый сотрудник</h2>
         <ActionForm
           label="Создать сотрудника"
@@ -224,14 +276,12 @@ export function UsersScreen({
             list.reload();
           }}
         >
-          <label>
-            Логин
+          <RequiredField label="Логин">
             <input name="login" autoComplete="off" required maxLength={80} />
-          </label>
-          <label>
-            Имя сотрудника
+          </RequiredField>
+          <RequiredField label="Имя сотрудника">
             <input name="displayName" required maxLength={120} />
-          </label>
+          </RequiredField>
           <Roles />
         </ActionForm>
       </section>
@@ -247,64 +297,75 @@ export function UsersScreen({
         </section>
       )}
       <ListControls list={list} />
-      {list.result?.items.map((user) => (
-        <section className="panel" key={user.id}>
-          <h2>{user.displayName}</h2>
-          <p>
-            {user.login} · {user.active ? 'Активен' : 'Заблокирован'}
-          </p>
-          <ActionForm
-            label="Сохранить сотрудника"
-            action={async (values) => {
-              await api(`/users/${user.id}`, 'PATCH', {
-                displayName: field(values, 'displayName'),
-                roles: values.getAll('roles'),
-                active: values.has('active'),
-              });
-              list.reload();
-              await accountChanged(user.id);
-            }}
-          >
-            <label>
-              Имя сотрудника
-              <input
-                name="displayName"
-                required
-                maxLength={120}
-                defaultValue={user.displayName}
-              />
-            </label>
-            <Roles selected={user.roles} />
-            <label className="check">
-              <input
-                name="active"
-                type="checkbox"
-                defaultChecked={user.active}
-              />
-              Активен
-            </label>
-          </ActionForm>
-          <details>
-            <summary>Сбросить пароль</summary>
+      <div className="records">
+        {list.result?.items.map((user) => (
+          <details className="record-editor" key={user.id}>
+            <summary>
+              <span>
+                <strong>{user.displayName}</strong>
+                <small className="record-meta">
+                  {user.login} ·{' '}
+                  {user.roles.map((role) => labels[role]).join(', ')}
+                </small>
+              </span>
+              <span className="status-chip">
+                {user.active ? 'Активен' : 'Заблокирован'}
+              </span>
+              <ChevronDown size={18} aria-hidden="true" />
+            </summary>
             <ActionForm
-              label="Выдать временный пароль"
-              action={async () => {
-                setPassword(undefined);
-                const result = await api<{ temporaryPassword: string }>(
-                  `/users/${user.id}/reset-password`,
-                  'POST',
-                );
-                setPassword({
-                  login: user.login,
-                  value: result.temporaryPassword,
+              label="Сохранить сотрудника"
+              action={async (values) => {
+                await api(`/users/${user.id}`, 'PATCH', {
+                  displayName: field(values, 'displayName'),
+                  roles: values.getAll('roles'),
+                  active: values.has('active'),
                 });
+                list.reload();
+                await accountChanged(user.id);
               }}
             >
-              <p>Текущие сеансы сотрудника завершатся.</p>
+              <label>
+                Имя сотрудника
+                <input
+                  name="displayName"
+                  required
+                  maxLength={120}
+                  defaultValue={user.displayName}
+                />
+              </label>
+              <Roles selected={user.roles} />
+              <label className="check">
+                <input
+                  name="active"
+                  type="checkbox"
+                  defaultChecked={user.active}
+                />
+                Активен
+              </label>
             </ActionForm>
+            <details>
+              <summary>Сбросить пароль</summary>
+              <ActionForm
+                label="Выдать временный пароль"
+                action={async () => {
+                  setPassword(undefined);
+                  const result = await api<{ temporaryPassword: string }>(
+                    `/users/${user.id}/reset-password`,
+                    'POST',
+                  );
+                  setPassword({
+                    login: user.login,
+                    value: result.temporaryPassword,
+                  });
+                }}
+              >
+                <p>Текущие сеансы сотрудника завершатся.</p>
+              </ActionForm>
+            </details>
           </details>
-        </section>
-      ))}
+        ))}
+      </div>
     </>
   );
 }

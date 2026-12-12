@@ -7,10 +7,12 @@ import {
   type ReactNode,
 } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router';
+import { Check, Plus } from 'lucide-react';
+import { DataTable, SectionHeading } from '../components/workspace';
 import { normalizeWeightInput, weightSchema } from '@bobik/shared/weight';
 import { api, RequestError, type Entry } from '../lib/api';
 import { ListControls, useList } from './access/admin';
-import { ActionForm, field, message } from './access/forms';
+import { ActionForm, field, message, RequiredField } from './access/forms';
 
 export type Batch = {
   id: string;
@@ -64,11 +66,22 @@ const statuses = {
   DEPLETED: 'Остаток исчерпан',
   SHIPPED: 'Отгружена',
 };
-export const kg = (value: string) => `${value.replace('.', ',')} кг`;
+export const kg = (value: string) => {
+  const [whole, fraction] = value.split('.');
+  return `${whole?.replace(/\B(?=(\d{3})+(?!\d))/g, '\u202f')}${fraction === undefined ? '' : `,${fraction}`} кг`;
+};
 export const displayDate = (value: string) =>
   value.split('-').reverse().join('.');
 const kindUrl = (kind: Batch['kind']) =>
   kind === 'RAW' ? '/raw-batches' : '/product-batches';
+const journalUrl: Record<PostingMode, string> = {
+  receipts: '/raw-batches',
+  production: '/production',
+  shipments: '/shipments',
+  'write-offs': '/write-offs',
+  'admin/operations': '/admin/corrections',
+  corrections: '/admin/corrections',
+};
 export type PostingMode =
   | 'receipts'
   | 'production'
@@ -112,7 +125,7 @@ export function PendingInventory() {
   const intent = useContext(storage)?.intent;
   return (
     intent?.uncertain && (
-      <p role="status">
+      <p className="pending-banner" role="status">
         Проверяем статус операции.{' '}
         <Link to={modeUrl(intent.mode)}>Вернуться к проверке</Link>
       </p>
@@ -131,32 +144,39 @@ export function Batches({
   const raw = kind === 'RAW';
   return (
     <>
-      <h1>{raw ? 'Партии сырья' : 'Готовая продукция'}</h1>
-      {canPost && (
-        <Link
-          className="button"
-          to={raw ? '/raw-batches/new' : '/production/new'}
-        >
-          {raw ? 'Принять сырьё' : 'Оформить выпуск'}
-        </Link>
-      )}
-      <label>
-        Статус
-        <select
-          value={status}
-          onChange={(event) => setStatus(event.target.value)}
-        >
-          <option value="">Все статусы</option>
-          {(raw
-            ? (['RECEIVED', 'IN_PROGRESS', 'CONSUMED'] as const)
-            : (['IN_STOCK', 'DEPLETED', 'SHIPPED'] as const)
-          ).map((value) => (
-            <option key={value} value={value}>
-              {statuses[value]}
-            </option>
-          ))}
-        </select>
-      </label>
+      <SectionHeading
+        title={raw ? 'Партии сырья' : 'Готовая продукция'}
+        action={
+          canPost && (
+            <Link
+              className="button"
+              to={raw ? '/raw-batches/new' : '/production/new'}
+            >
+              <Plus size={17} aria-hidden="true" />{' '}
+              {raw ? 'Принять сырьё' : 'Оформить выпуск'}
+            </Link>
+          )
+        }
+      />
+      <div className="list-filters">
+        <label>
+          Статус
+          <select
+            value={status}
+            onChange={(event) => setStatus(event.target.value)}
+          >
+            <option value="">Все статусы</option>
+            {(raw
+              ? (['RECEIVED', 'IN_PROGRESS', 'CONSUMED'] as const)
+              : (['IN_STOCK', 'DEPLETED', 'SHIPPED'] as const)
+            ).map((value) => (
+              <option key={value} value={value}>
+                {statuses[value]}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
       <BatchList key={`${kind}:${status}`} kind={kind} status={status} />
     </>
   );
@@ -169,21 +189,33 @@ function BatchList({ kind, status }: { kind: Batch['kind']; status: string }) {
   return (
     <>
       <ListControls list={list} />
-      <ul className="stock-list">
-        {list.result?.items.map((batch) => (
-          <li className="panel" key={batch.id}>
-            <h2>
+      <DataTable
+        label={kind === 'RAW' ? 'Партии сырья' : 'Партии продукции'}
+        rows={list.result?.items ?? []}
+        identify={(batch) => batch.id}
+        columns={[
+          {
+            label: 'Партия',
+            cell: (batch) => (
               <Link to={`${kindUrl(kind)}/${batch.id}`}>
                 {batch.number} · {batch.name}
               </Link>
-            </h2>
-            <p>
-              Остаток: <strong>{kg(batch.quantity)}</strong> ·{' '}
-              {statuses[batch.status]} · {displayDate(batch.effectiveDate)}
-            </p>
-          </li>
-        ))}
-      </ul>
+            ),
+          },
+          { label: 'Дата', cell: (batch) => displayDate(batch.effectiveDate) },
+          {
+            label: 'Статус',
+            cell: (batch) => (
+              <span className="status-chip">{statuses[batch.status]}</span>
+            ),
+          },
+          {
+            label: 'Остаток',
+            cell: (batch) => <strong>{kg(batch.quantity)}</strong>,
+            numeric: true,
+          },
+        ]}
+      />
     </>
   );
 }
@@ -229,10 +261,8 @@ export function BatchDetail({
   return (
     <>
       <Link to={kindUrl(batch.kind)}>К списку партий</Link>
-      <h1>
-        {batch.number} · {batch.name}
-      </h1>
-      <section className="panel">
+      <SectionHeading title={`${batch.number} · ${batch.name}`} />
+      <section className="panel batch-summary">
         <p>
           Остаток: <strong>{kg(batch.quantity)}</strong>
         </p>
@@ -307,27 +337,37 @@ function History({ batchId }: { batchId: string }) {
     <section className="panel">
       <h2>Журнал движений</h2>
       <ListControls list={list} />
-      <ul>
-        {list.result?.items.map((row) => (
-          <li key={row.id}>
-            {displayDate(row.effectiveDate)} ·{' '}
-            {
-              (
+      <DataTable
+        label="Журнал движений"
+        rows={list.result?.items ?? []}
+        identify={(row) => row.id}
+        columns={[
+          {
+            label: 'Документ',
+            cell: (row) => (
+              <div>
                 {
-                  RECEIPT: 'Приём',
-                  PRODUCTION: 'Выпуск',
-                  SHIPMENT: 'Отгрузка',
-                  WRITE_OFF: 'Списание',
-                  CORRECTION: 'Сторно',
-                } as Record<string, string>
-              )[row.kind]
-            }{' '}
-            {row.number} · {kg(row.delta)} · {row.actor}
-            {row.reason && ` · Причина: ${row.reason}`}
-            {row.reversedBy && ` · Сторнировано: ${row.reversedBy}`}
-          </li>
-        ))}
-      </ul>
+                  (
+                    {
+                      RECEIPT: 'Приём',
+                      PRODUCTION: 'Выпуск',
+                      SHIPMENT: 'Отгрузка',
+                      WRITE_OFF: 'Списание',
+                      CORRECTION: 'Сторно',
+                    } as Record<string, string>
+                  )[row.kind]
+                }{' '}
+                {row.number}
+                {row.reason && ` · Причина: ${row.reason}`}
+                {row.reversedBy && ` · Сторнировано: ${row.reversedBy}`}
+              </div>
+            ),
+          },
+          { label: 'Сотрудник', cell: (row) => row.actor },
+          { label: 'Дата', cell: (row) => displayDate(row.effectiveDate) },
+          { label: 'Изменение', cell: (row) => kg(row.delta), numeric: true },
+        ]}
+      />
     </section>
   );
 }
@@ -337,13 +377,17 @@ export function ProductionHistory({ canPost }: { canPost: boolean }) {
   const impact = params.get('batchId');
   return (
     <>
-      <h1>История выпуска</h1>
-      {canPost && (
-        <Link className="button" to="/production/new">
-          Оформить выпуск
-        </Link>
-      )}
-      <section className="panel">
+      <SectionHeading
+        title="История выпуска"
+        action={
+          canPost && (
+            <Link className="button" to="/production/new">
+              Оформить выпуск
+            </Link>
+          )
+        }
+      />
+      <section className="panel period-filter">
         <ActionForm
           label="Применить период"
           action={async (values) => {
@@ -393,31 +437,45 @@ function Runs({ filter }: { filter: URLSearchParams }) {
   return (
     <>
       <ListControls list={list} />
-      {list.result?.items.map((run) => (
-        <section className="panel" key={run.operationId}>
-          <h2>
-            {run.number} · {displayDate(run.effectiveDate)}
-          </h2>
-          {run.inputs.map((item) => (
-            <p key={item.batchId}>
-              Расход:{' '}
-              <Link to={`/raw-batches/${item.batchId}`}>
-                {item.batchSnapshot}
-              </Link>{' '}
-              · {kg(item.weight)}
-            </p>
-          ))}
-          {run.outputs.map((item) => (
-            <p key={item.batchId}>
-              Выпуск:{' '}
-              <Link to={`/product-batches/${item.batchId}`}>
-                {item.batchSnapshot}
-              </Link>{' '}
-              · {item.productSnapshot} · {kg(item.weight)}
-            </p>
-          ))}
-        </section>
-      ))}
+      <DataTable
+        label="История выпуска"
+        rows={list.result?.items ?? []}
+        identify={(row) => row.operationId}
+        columns={[
+          { label: 'Документ', cell: (row) => row.number },
+          { label: 'Дата', cell: (row) => displayDate(row.effectiveDate) },
+          {
+            label: 'Расход',
+            cell: (row) => (
+              <ul className="table-lines">
+                {row.inputs.map((item) => (
+                  <li key={item.batchId}>
+                    <Link to={`/raw-batches/${item.batchId}`}>
+                      {item.batchSnapshot}
+                    </Link>{' '}
+                    · {kg(item.weight)}
+                  </li>
+                ))}
+              </ul>
+            ),
+          },
+          {
+            label: 'Выпуск',
+            cell: (row) => (
+              <ul className="table-lines">
+                {row.outputs.map((item) => (
+                  <li key={item.batchId}>
+                    <Link to={`/product-batches/${item.batchId}`}>
+                      {item.batchSnapshot}
+                    </Link>{' '}
+                    · {item.productSnapshot} · {kg(item.weight)}
+                  </li>
+                ))}
+              </ul>
+            ),
+          },
+        ]}
+      />
     </>
   );
 }
@@ -448,8 +506,7 @@ export function Picker<T extends { id: string }>({
       : options;
   return (
     <div className="stock-picker">
-      <label>
-        {label}
+      <RequiredField label={label}>
         <select
           name={name}
           value={chosen?.id ?? ''}
@@ -467,7 +524,7 @@ export function Picker<T extends { id: string }>({
             </option>
           ))}
         </select>
-      </label>
+      </RequiredField>
       <input
         type="hidden"
         name={`${name}Label`}
@@ -524,6 +581,17 @@ export function PostingForm({
   const [online, setOnline] = useState(navigator.onLine);
   const [editingKey, setEditingKey] = useState(0);
   const posting = useRef(false);
+  const confirmation = useRef<HTMLHeadingElement>(null);
+  const success = useRef<HTMLHeadingElement>(null);
+  const confirming = Boolean(
+    intent && !intent.uncertain && intent.mode === mode,
+  );
+  useEffect(() => {
+    if (confirming) confirmation.current?.focus();
+  }, [confirming]);
+  useEffect(() => {
+    if (posted) success.current?.focus();
+  }, [posted]);
   useEffect(() => {
     const changed = () => setOnline(navigator.onLine);
     window.addEventListener('online', changed);
@@ -569,33 +637,46 @@ export function PostingForm({
     }
   }
   return (
-    <>
-      <h1>{title}</h1>
-      {note && <p>{note}</p>}
+    <div className="form-page">
+      {!posted && <SectionHeading title={title} note={note} />}
       {posted && (
-        <section className="panel" role="status">
+        <section className="panel result-panel" role="status">
+          <span className="result-icon">
+            <Check size={31} strokeWidth={2.4} aria-hidden="true" />
+          </span>
+          <h1 tabIndex={-1} ref={success}>
+            Операция проведена
+          </h1>
+          <p>{title}</p>
           <h2>Проведено: {posted.number}</h2>
-          <ul>
+          <ul className="result-balances">
             {posted.balances.map((balance) => (
               <li key={balance.batchId}>
                 {balance.number}: остаток {kg(balance.quantity)}
               </li>
             ))}
           </ul>
-          <button
-            onClick={() => {
-              setPosted(undefined);
-              setEditingKey((value) => value + 1);
-            }}
-          >
-            Новая операция
-          </button>
+          <div className="form-actions">
+            <button
+              type="button"
+              onClick={() => {
+                setPosted(undefined);
+                setEditingKey((value) => value + 1);
+              }}
+            >
+              Новая операция
+            </button>
+            <Link className="button secondary" to={journalUrl[mode]}>
+              К журналу операций
+            </Link>
+          </div>
         </section>
       )}
       {!posted && (
         <section className="panel" hidden={Boolean(intent)} key={editingKey}>
           <ActionForm
             label="Проверить данные"
+            cancelTo={journalUrl[mode]}
             action={async (values) => {
               const { body, summary } = await prepare(values);
               setError('');
@@ -608,7 +689,7 @@ export function PostingForm({
       )}
       {intent && (
         <section className="panel">
-          <h2>
+          <h2 ref={confirmation} tabIndex={-1}>
             {intent.uncertain
               ? 'Проверяем статус операции'
               : 'Подтвердите проведение'}
@@ -617,7 +698,7 @@ export function PostingForm({
           {intent.uncertain && (
             <p>Повтор использует исходные данные и тот же ключ операции.</p>
           )}
-          <div className="toolbar">
+          <div className="form-actions">
             <button disabled={busy || !online} onClick={() => void send()}>
               {busy
                 ? 'Подождите…'
@@ -643,7 +724,7 @@ export function PostingForm({
           {error}
         </p>
       )}
-    </>
+    </div>
   );
 }
 
@@ -729,15 +810,13 @@ export function PostStock({ mode }: { mode: 'receipts' | 'production' }) {
           />
         </>
       )}
-      <label>
-        {raw ? 'Вес сырья, кг' : 'Расход сырья, кг'}
+      <RequiredField label={raw ? 'Вес сырья, кг' : 'Расход сырья, кг'}>
         <input name="weight" inputMode="decimal" required maxLength={16} />
-      </label>
+      </RequiredField>
       {!raw && (
-        <label>
-          Вес выпуска, кг
+        <RequiredField label="Вес выпуска, кг">
           <input name="output" inputMode="decimal" required maxLength={16} />
-        </label>
+        </RequiredField>
       )}
     </PostingForm>
   );

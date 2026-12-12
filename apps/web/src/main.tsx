@@ -1,14 +1,14 @@
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { BrowserRouter, Link, Navigate, Route, Routes } from 'react-router';
+import { api, RequestError, type Role, type User } from './lib/api';
 import {
-  BrowserRouter,
-  Link,
-  NavLink,
-  Navigate,
-  Route,
-  Routes,
-} from 'react-router';
-import { api, RequestError, type User } from './lib/api';
+  AppShell,
+  defaultRole,
+  permissions,
+  SectionHeading,
+} from './components/workspace';
+import { Dashboard } from './features/dashboard';
 import {
   AuditHistory,
   BackdateForm,
@@ -36,6 +36,7 @@ import {
   labels,
   message,
   Password,
+  RequiredField,
 } from './features/access/forms';
 import '@fontsource-variable/inter/wght.css';
 import './styles/tokens.css';
@@ -82,10 +83,9 @@ function ConnectionStatus() {
     };
   }, []);
   return (
-    <section className="panel">
-      <h2>Состояние системы</h2>
-      <p role="status">{status}</p>
-    </section>
+    <p className="connection-status" role="status">
+      {status}
+    </p>
   );
 }
 
@@ -101,6 +101,7 @@ const denied = (
 function App() {
   const [account, setAccount] = useState<User | null>();
   const [checkError, setCheckError] = useState('');
+  const [selected, setSelected] = useState<{ accountId: string; role: Role }>();
   useEffect(() => {
     let active = true;
     function ended() {
@@ -132,7 +133,8 @@ function App() {
       window.removeEventListener('online', refresh);
     };
   }, []);
-  const admin = account?.roles.includes('A') ?? false;
+  const access = permissions(account?.roles ?? []);
+  const admin = access.admin;
   const allDirectories = admin || account?.roles.includes('B');
   const allowed = (
     Object.keys(directories) as (keyof typeof directories)[]
@@ -145,340 +147,310 @@ function App() {
           (key === 'product-types' && account?.roles.includes('S'))),
   );
   const directoryPath = admin ? '/admin/directories' : '/directories';
-  const canPost = account?.roles.includes('P') ?? false;
-  const canShip = account?.roles.includes('S') ?? false;
-  const canAudit = admin || (account?.roles.includes('B') ?? false);
-  const canReadShipments = canShip || canAudit;
-  const canReadProduction =
-    canPost || admin || (account?.roles.includes('B') ?? false);
+  const {
+    production: canPost,
+    shipping: canShip,
+    audit: canAudit,
+    shipments: canReadShipments,
+    raw: canReadProduction,
+  } = access;
+  const role =
+    account &&
+    selected?.accountId === account.id &&
+    account.roles.includes(selected.role)
+      ? selected.role
+      : defaultRole(account?.roles ?? []);
   const profile = (
-    <section className="panel">
-      <h1>
-        {account?.mustChangePassword ? 'Смените временный пароль' : 'Профиль'}
-      </h1>
+    <div
+      className={account?.mustChangePassword ? 'auth-panel panel' : 'form-page'}
+    >
+      <SectionHeading
+        title={
+          account?.mustChangePassword ? 'Смените временный пароль' : 'Профиль'
+        }
+      />
+      {!account?.mustChangePassword && account && (
+        <div className="panel profile-summary">
+          <h2>{account.displayName}</h2>
+          <p>
+            {account.login} ·{' '}
+            {account.roles.map((item) => labels[item]).join(', ')}
+          </p>
+        </div>
+      )}
+      <section className={account?.mustChangePassword ? undefined : 'panel'}>
+        {!account?.mustChangePassword && <h2>Пароль</h2>}
+        <ActionForm
+          label="Сменить пароль"
+          action={async (values) => {
+            await api('/auth/change-password', 'POST', {
+              oldPassword: field(values, 'oldPassword'),
+              newPassword: field(values, 'newPassword'),
+            });
+            setAccount(await readAccount());
+          }}
+        >
+          <Password name="oldPassword" label="Текущий пароль" />
+          <Password name="newPassword" label="Новый пароль" fresh />
+        </ActionForm>
+      </section>
+      <div className="profile-logout">
+        <ActionForm
+          label="Выйти"
+          secondary
+          action={async () => {
+            await api('/auth/logout', 'POST');
+            setAccount(null);
+          }}
+        />
+      </div>
+    </div>
+  );
+  const login = (
+    <section className="auth-panel panel">
+      <SectionHeading title="Вход" note="Войдите в рабочий кабинет." />
+      {checkError && (
+        <p className="error" role="alert">
+          {checkError}
+        </p>
+      )}
       <ActionForm
-        label="Сменить пароль"
+        label="Войти"
         action={async (values) => {
-          await api('/auth/change-password', 'POST', {
-            oldPassword: field(values, 'oldPassword'),
-            newPassword: field(values, 'newPassword'),
+          const { user } = await api<{ user: User }>('/auth/login', 'POST', {
+            login: field(values, 'login'),
+            password: field(values, 'password'),
           });
-          setAccount(await readAccount());
+          setCheckError('');
+          setAccount(user);
         }}
       >
-        <Password name="oldPassword" label="Текущий пароль" />
-        <Password name="newPassword" label="Новый пароль" fresh />
+        <RequiredField label="Логин">
+          <input name="login" required maxLength={80} autoComplete="username" />
+        </RequiredField>
+        <Password name="password" label="Пароль" show />
       </ActionForm>
-      <ActionForm
-        label="Выйти"
-        action={async () => {
-          await api('/auth/logout', 'POST');
-          setAccount(null);
-        }}
-      />
     </section>
   );
   return (
     <InventoryState key={account?.id}>
-      <div className="shell">
-        <header>
-          <img src="/icon-192.png" alt="" width="40" height="40" />
-          <div>
-            <strong>Бобик Снобик</strong>
-            <small>Производственный учёт</small>
-          </div>
-        </header>
-        <div className="workspace">
-          {account && !account.mustChangePassword && (
-            <nav aria-label="Разделы приложения">
-              <NavLink end to="/">
-                Главная
-              </NavLink>
-              {allowed.length > 0 && (
-                <NavLink to={directoryPath}>Справочники</NavLink>
-              )}
-              {admin && <NavLink to="/admin/users">Сотрудники</NavLink>}
-              {canReadProduction && <NavLink to="/raw-batches">Сырьё</NavLink>}
-              <NavLink to="/product-batches">Продукция</NavLink>
-              {canReadProduction && <NavLink to="/production">Выпуск</NavLink>}
-              {canReadShipments && <NavLink to="/shipments">Отгрузки</NavLink>}
-              {canReadProduction && (
-                <NavLink to="/write-offs">Списания</NavLink>
-              )}
-              {admin && (
-                <NavLink to="/admin/corrections">Корректировки</NavLink>
-              )}
-              {canAudit && <NavLink to="/audit">Аудит</NavLink>}
-              <NavLink to="/profile">Профиль</NavLink>
-            </nav>
-          )}
-          <main>
-            <PendingInventory />
-            {account === undefined ? (
-              <p role="status">Проверяем сеанс…</p>
-            ) : !account ? (
-              <Routes>
-                <Route
-                  path="/"
-                  element={
-                    <>
-                      <h1>Производственный учёт</h1>
-                      <Link className="button" to="/login">
-                        Войти
-                      </Link>
-                      <ConnectionStatus />
-                    </>
-                  }
+      <AppShell
+        account={account && !account.mustChangePassword ? account : undefined}
+        directoryPath={allowed.length ? directoryPath : undefined}
+        role={role}
+        onRole={(next) => {
+          if (account?.roles.includes(next))
+            setSelected({ accountId: account.id, role: next });
+        }}
+      >
+        <PendingInventory />
+        {account === undefined ? (
+          <p role="status">Проверяем сеанс…</p>
+        ) : !account ? (
+          <Routes>
+            <Route
+              path="/"
+              element={
+                <>
+                  {login}
+                  <ConnectionStatus />
+                </>
+              }
+            />
+            <Route path="/login" element={login} />
+            <Route path="*" element={<Navigate to="/login" replace />} />
+          </Routes>
+        ) : account.mustChangePassword ? (
+          <Routes>
+            <Route path="/profile" element={profile} />
+            <Route path="*" element={<Navigate to="/profile" replace />} />
+          </Routes>
+        ) : (
+          <Routes>
+            <Route
+              path="/"
+              element={
+                <Dashboard key={role} role={role} roles={account.roles} />
+              }
+            />
+            <Route path="/login" element={<Navigate to="/" replace />} />
+            <Route
+              path="/raw-batches"
+              element={
+                canReadProduction ? (
+                  <Batches kind="RAW" canPost={canPost} />
+                ) : (
+                  denied
+                )
+              }
+            />
+            <Route
+              path="/raw-batches/new"
+              element={
+                canPost ? <PostStock key="receipts" mode="receipts" /> : denied
+              }
+            />
+            <Route
+              path="/raw-batches/:id"
+              element={
+                canReadProduction ? (
+                  <BatchDetail canPost={canPost} canReadProduction />
+                ) : (
+                  denied
+                )
+              }
+            />
+            <Route
+              path="/product-batches"
+              element={<Batches kind="PRODUCT" canPost={canPost} />}
+            />
+            <Route
+              path="/product-batches/:id"
+              element={
+                <BatchDetail
+                  canPost={canPost}
+                  canReadProduction={canReadProduction}
+                  canReadShipments={canReadShipments}
                 />
-                <Route
-                  path="/login"
-                  element={
-                    <section className="panel">
-                      <h1>Вход</h1>
-                      {checkError && (
-                        <p className="error" role="alert">
-                          {checkError}
-                        </p>
-                      )}
-                      <ActionForm
-                        label="Войти"
-                        action={async (values) => {
-                          const { user } = await api<{ user: User }>(
-                            '/auth/login',
-                            'POST',
-                            {
-                              login: field(values, 'login'),
-                              password: field(values, 'password'),
-                            },
-                          );
-                          setCheckError('');
-                          setAccount(user);
-                        }}
-                      >
-                        <label>
-                          Логин
-                          <input
-                            name="login"
-                            required
-                            maxLength={80}
-                            autoComplete="username"
-                          />
-                        </label>
-                        <Password name="password" label="Пароль" show />
-                      </ActionForm>
-                    </section>
-                  }
-                />
-                <Route path="*" element={<Navigate to="/login" replace />} />
-              </Routes>
-            ) : account.mustChangePassword ? (
-              <Routes>
-                <Route path="/profile" element={profile} />
-                <Route path="*" element={<Navigate to="/profile" replace />} />
-              </Routes>
-            ) : (
-              <Routes>
-                <Route
-                  path="/"
-                  element={
-                    <>
-                      <h1>{account.displayName}</h1>
-                      <p>
-                        Роли:{' '}
-                        {account.roles.map((role) => labels[role]).join(', ')}
-                      </p>
-                      <ConnectionStatus />
-                    </>
-                  }
-                />
-                <Route path="/login" element={<Navigate to="/" replace />} />
-                <Route
-                  path="/raw-batches"
-                  element={
-                    canReadProduction ? (
-                      <Batches kind="RAW" canPost={canPost} />
-                    ) : (
-                      denied
-                    )
-                  }
-                />
-                <Route
-                  path="/raw-batches/new"
-                  element={
-                    canPost ? (
-                      <PostStock key="receipts" mode="receipts" />
-                    ) : (
-                      denied
-                    )
-                  }
-                />
-                <Route
-                  path="/raw-batches/:id"
-                  element={
-                    canReadProduction ? (
-                      <BatchDetail canPost={canPost} canReadProduction />
-                    ) : (
-                      denied
-                    )
-                  }
-                />
-                <Route
-                  path="/product-batches"
-                  element={<Batches kind="PRODUCT" canPost={canPost} />}
-                />
-                <Route
-                  path="/product-batches/:id"
-                  element={
-                    <BatchDetail
-                      canPost={canPost}
-                      canReadProduction={canReadProduction}
-                      canReadShipments={canReadShipments}
-                    />
-                  }
-                />
-                <Route
-                  path="/production"
-                  element={
-                    canReadProduction ? (
-                      <ProductionHistory canPost={canPost} />
-                    ) : (
-                      denied
-                    )
-                  }
-                />
-                <Route
-                  path="/production/new"
-                  element={
-                    canPost ? (
-                      <PostStock key="production" mode="production" />
-                    ) : (
-                      denied
-                    )
-                  }
-                />
-                <Route
-                  path="/shipments"
-                  element={
-                    canReadShipments ? (
-                      <DocumentHistory
-                        key="shipments"
-                        kind="shipments"
-                        canPost={canShip}
-                      />
-                    ) : (
-                      denied
-                    )
-                  }
-                />
-                <Route
-                  path="/shipments/new"
-                  element={
-                    canShip ? (
-                      <ExpenseForm key="shipment" kind="SHIPMENT" />
-                    ) : (
-                      denied
-                    )
-                  }
-                />
-                <Route
-                  path="/write-offs"
-                  element={
-                    canReadProduction ? (
-                      <DocumentHistory
-                        key="write-offs"
-                        kind="write-offs"
-                        canPost={canPost}
-                      />
-                    ) : (
-                      denied
-                    )
-                  }
-                />
-                <Route
-                  path="/write-offs/new"
-                  element={
-                    canPost ? (
-                      <ExpenseForm key="write-off" kind="WRITE_OFF" />
-                    ) : (
-                      denied
-                    )
-                  }
-                />
-                <Route
-                  path="/admin/corrections"
-                  element={admin ? <Corrections /> : denied}
-                />
-                <Route
-                  path="/admin/corrections/new"
-                  element={admin ? <CorrectionForm /> : denied}
-                />
-                <Route
-                  path="/admin/operations/new"
-                  element={admin ? <BackdateForm /> : denied}
-                />
-                <Route
-                  path="/audit"
-                  element={canAudit ? <AuditHistory /> : denied}
-                />
-                <Route path="/profile" element={profile} />
-                <Route
-                  path="/admin/users"
-                  element={
-                    admin ? (
-                      <UsersScreen
-                        accountChanged={async (id) => {
-                          if (id !== account.id) return;
-                          try {
-                            setAccount(await readAccount());
-                          } catch (reason) {
-                            if (
-                              reason instanceof RequestError &&
-                              reason.status === 401
-                            )
-                              setAccount(null);
-                            else throw reason;
-                          }
-                        }}
-                      />
-                    ) : (
-                      denied
-                    )
-                  }
-                />
-                <Route
-                  path="/admin/directories"
-                  element={
-                    admin ? (
-                      <DirectoryScreen allowed={allowed} manage />
-                    ) : (
-                      denied
-                    )
-                  }
-                />
-                <Route
-                  path="/directories"
-                  element={
-                    allowed.length ? (
-                      <DirectoryScreen allowed={allowed} manage={admin} />
-                    ) : (
-                      denied
-                    )
-                  }
-                />
-                <Route
-                  path="*"
-                  element={
-                    <>
-                      <h1>Страница не найдена</h1>
-                      <Link to="/">На главную</Link>
-                    </>
-                  }
-                />
-              </Routes>
-            )}
-          </main>
-        </div>
-      </div>
+              }
+            />
+            <Route
+              path="/production"
+              element={
+                canReadProduction ? (
+                  <ProductionHistory canPost={canPost} />
+                ) : (
+                  denied
+                )
+              }
+            />
+            <Route
+              path="/production/new"
+              element={
+                canPost ? (
+                  <PostStock key="production" mode="production" />
+                ) : (
+                  denied
+                )
+              }
+            />
+            <Route
+              path="/shipments"
+              element={
+                canReadShipments ? (
+                  <DocumentHistory
+                    key="shipments"
+                    kind="shipments"
+                    canPost={canShip}
+                  />
+                ) : (
+                  denied
+                )
+              }
+            />
+            <Route
+              path="/shipments/new"
+              element={
+                canShip ? (
+                  <ExpenseForm key="shipment" kind="SHIPMENT" />
+                ) : (
+                  denied
+                )
+              }
+            />
+            <Route
+              path="/write-offs"
+              element={
+                canReadProduction ? (
+                  <DocumentHistory
+                    key="write-offs"
+                    kind="write-offs"
+                    canPost={canPost}
+                  />
+                ) : (
+                  denied
+                )
+              }
+            />
+            <Route
+              path="/write-offs/new"
+              element={
+                canPost ? (
+                  <ExpenseForm key="write-off" kind="WRITE_OFF" />
+                ) : (
+                  denied
+                )
+              }
+            />
+            <Route
+              path="/admin/corrections"
+              element={admin ? <Corrections /> : denied}
+            />
+            <Route
+              path="/admin/corrections/new"
+              element={admin ? <CorrectionForm /> : denied}
+            />
+            <Route
+              path="/admin/operations/new"
+              element={admin ? <BackdateForm /> : denied}
+            />
+            <Route
+              path="/audit"
+              element={canAudit ? <AuditHistory /> : denied}
+            />
+            <Route path="/profile" element={profile} />
+            <Route
+              path="/admin/users"
+              element={
+                admin ? (
+                  <UsersScreen
+                    accountChanged={async (id) => {
+                      if (id !== account.id) return;
+                      try {
+                        setAccount(await readAccount());
+                      } catch (reason) {
+                        if (
+                          reason instanceof RequestError &&
+                          reason.status === 401
+                        )
+                          setAccount(null);
+                        else throw reason;
+                      }
+                    }}
+                  />
+                ) : (
+                  denied
+                )
+              }
+            />
+            <Route
+              path="/admin/directories"
+              element={
+                admin ? <DirectoryScreen allowed={allowed} manage /> : denied
+              }
+            />
+            <Route
+              path="/directories"
+              element={
+                allowed.length ? (
+                  <DirectoryScreen allowed={allowed} manage={admin} />
+                ) : (
+                  denied
+                )
+              }
+            />
+            <Route
+              path="*"
+              element={
+                <>
+                  <h1>Страница не найдена</h1>
+                  <Link to="/">На главную</Link>
+                </>
+              }
+            />
+          </Routes>
+        )}
+      </AppShell>
     </InventoryState>
   );
 }

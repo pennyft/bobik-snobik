@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
+import { Plus } from 'lucide-react';
+import { DataTable, SectionHeading } from '../components/workspace';
 import { api, type Entry } from '../lib/api';
-import { ActionForm, field } from './access/forms';
+import { ActionForm, field, RequiredField } from './access/forms';
 import { ListControls, useList } from './access/admin';
 import {
   PostingForm,
@@ -107,10 +109,9 @@ function Weight({
   name?: string;
 }) {
   return (
-    <label>
-      {label}
+    <RequiredField label={label}>
       <input name={name} inputMode="decimal" required maxLength={16} />
-    </label>
+    </RequiredField>
   );
 }
 function Reason({
@@ -121,10 +122,9 @@ function Reason({
   name?: string;
 }) {
   return (
-    <label>
-      {label}
+    <RequiredField label={label}>
       <textarea name={name} required maxLength={500} rows={3} />
-    </label>
+    </RequiredField>
   );
 }
 
@@ -414,9 +414,10 @@ export function CorrectionForm() {
 function Period() {
   const [params, setParams] = useSearchParams();
   return (
-    <section className="panel">
+    <section className="panel period-filter">
       <ActionForm
         label="Применить период"
+        secondary
         action={async (values) => {
           const from = optionalDate(values, 'from'),
             to = optionalDate(values, 'to');
@@ -460,14 +461,6 @@ function usePath(base: string) {
   params.set('sort', 'desc');
   return `${base}?${params}`;
 }
-function Attributed({ row }: { row: Stamp }) {
-  return (
-    <p>
-      {displayDate(row.effectiveDate)} · {row.actor}
-      {row.reversedBy ? ` · Сторнировано: ${row.reversedBy.number}` : ''}
-    </p>
-  );
-}
 export function DocumentHistory({
   kind,
   canPost,
@@ -477,14 +470,20 @@ export function DocumentHistory({
 }) {
   const [params] = useSearchParams();
   const path = usePath(`/${kind}`);
+  const title = kind === 'shipments' ? 'Отгрузки' : 'Списания';
   return (
     <>
-      <h1>{kind === 'shipments' ? 'Отгрузки' : 'Списания'}</h1>
-      {canPost && (
-        <Link className="button" to={`/${kind}/new`}>
-          {kind === 'shipments' ? 'Новая отгрузка' : 'Новое списание'}
-        </Link>
-      )}
+      <SectionHeading
+        title={title}
+        action={
+          canPost && (
+            <Link className="button" to={`/${kind}/new`}>
+              <Plus size={17} aria-hidden="true" />{' '}
+              {kind === 'shipments' ? 'Новая отгрузка' : 'Новое списание'}
+            </Link>
+          )
+        }
+      />
       {params.has('batchId') && (
         <p>
           Выбрана партия. <Link to={`/${kind}`}>Показать все партии</Link>
@@ -506,79 +505,126 @@ function DocumentRows({
   return (
     <>
       <ListControls list={list} />
-      {list.result?.items.map((row) => (
-        <section className="panel" key={row.operationId}>
-          <h2>{row.number}</h2>
-          <Attributed row={row} />
-          {kind === 'shipments' && 'items' in row ? (
-            <>
-              <p>Получатель: {row.customerSnapshot}</p>
-              <ul>
-                {row.items.map((item) => (
-                  <li key={item.batchId}>
-                    <Link to={`/product-batches/${item.batchId}`}>
-                      {item.batchSnapshot}
-                    </Link>{' '}
-                    · {item.productSnapshot} · {kg(item.weight)}
-                  </li>
-                ))}
-              </ul>
-            </>
-          ) : (
-            'reason' in row && (
+      <DataTable
+        label={kind === 'shipments' ? 'История отгрузок' : 'История списаний'}
+        rows={list.result?.items ?? []}
+        identify={(row) => row.operationId}
+        columns={[
+          {
+            label: 'Документ',
+            cell: (row) => (
               <>
-                <p>
-                  {row.batchSnapshot} · {kg(row.weight)}
-                </p>
-                <p>Причина: {row.reason}</p>
+                <strong>{row.number}</strong>
+                {row.reversedBy && (
+                  <small className="cell-note">
+                    Сторнировано: {row.reversedBy.number}
+                  </small>
+                )}
               </>
-            )
-          )}
-        </section>
-      ))}
+            ),
+          },
+          { label: 'Дата', cell: (row) => displayDate(row.effectiveDate) },
+          { label: 'Сотрудник', cell: (row) => row.actor },
+          {
+            label: kind === 'shipments' ? 'Получатель' : 'Причина',
+            cell: (row) => ('items' in row ? row.customerSnapshot : row.reason),
+          },
+          {
+            label: 'Партии',
+            cell: (row) =>
+              'items' in row ? (
+                <ul className="table-lines">
+                  {row.items.map((item) => (
+                    <li key={item.batchId}>
+                      <Link to={`/product-batches/${item.batchId}`}>
+                        {item.batchSnapshot}
+                      </Link>{' '}
+                      · {item.productSnapshot} · {kg(item.weight)}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <>
+                  {row.batchSnapshot} · {kg(row.weight)}
+                </>
+              ),
+          },
+        ]}
+      />
     </>
   );
 }
 export function Corrections() {
+  const [params] = useSearchParams();
   const path = usePath('/admin/operations');
   const list = useList<Correction>(path);
   return (
     <>
-      <h1>Операции и корректировки</h1>
-      <div className="toolbar">
-        <Link className="button" to="/admin/corrections/new">
-          Оформить корректировку
-        </Link>
-        <Link to="/admin/operations/new">Провести задним числом</Link>
-      </div>
+      <SectionHeading
+        title="Операции и корректировки"
+        action={
+          <div className="heading-actions">
+            <Link className="button" to="/admin/corrections/new">
+              Оформить корректировку
+            </Link>
+            <Link className="button secondary" to="/admin/operations/new">
+              Провести задним числом
+            </Link>
+          </div>
+        }
+      />
+      {params.has('operationId') && (
+        <Link to="/admin/corrections">Все операции</Link>
+      )}
       <Period />
       <ListControls list={list} />
-      {list.result?.items.map((row) => (
-        <section className="panel" key={row.operationId}>
-          <h2>
-            {row.number} · {operationLabel(row.kind)}
-          </h2>
-          <Attributed row={row} />
-          {row.correction && (
-            <>
-              <p>Причина: {row.correction.reason}</p>
-              <div className="toolbar">
-                <Link to={`?operationId=${row.correction.originalOperationId}`}>
-                  Исходный документ
-                </Link>
-                {row.correction.replacementOperationId && (
-                  <Link
-                    to={`?operationId=${row.correction.replacementOperationId}`}
-                  >
-                    Новый документ
-                  </Link>
+      <DataTable
+        label="Операции и корректировки"
+        rows={list.result?.items ?? []}
+        identify={(row) => row.operationId}
+        columns={[
+          {
+            label: 'Документ',
+            cell: (row) => (
+              <>
+                <strong>{row.number}</strong> · {operationLabel(row.kind)}
+                {row.reversedBy && (
+                  <small className="cell-note">
+                    Сторнировано: {row.reversedBy.number}
+                  </small>
                 )}
-                <Link to="/admin/corrections">Все операции</Link>
-              </div>
-            </>
-          )}
-        </section>
-      ))}
+              </>
+            ),
+          },
+          { label: 'Дата', cell: (row) => displayDate(row.effectiveDate) },
+          { label: 'Сотрудник', cell: (row) => row.actor },
+          {
+            label: 'Корректировка',
+            cell: (row) =>
+              row.correction ? (
+                <>
+                  <p>{row.correction.reason}</p>
+                  <div className="document-links">
+                    <Link
+                      to={`?operationId=${row.correction.originalOperationId}`}
+                    >
+                      Исходный документ
+                    </Link>
+                    {row.correction.replacementOperationId && (
+                      <Link
+                        to={`?operationId=${row.correction.replacementOperationId}`}
+                      >
+                        Новый документ
+                      </Link>
+                    )}
+                  </div>
+                </>
+              ) : (
+                '—'
+              ),
+          },
+        ]}
+      />
     </>
   );
 }
@@ -621,63 +667,95 @@ export function AuditHistory() {
   };
   return (
     <>
-      <h1>Аудит</h1>
+      <SectionHeading title="Аудит" />
       <Period />
-      <label>
-        Действие
-        <select
-          value={params.get('action') ?? ''}
-          onChange={(event) => setFilter('action', event.target.value)}
-        >
-          <option value="">Все действия</option>
-          {Object.entries(actionLabels).map(([value, label]) => (
-            <option key={value} value={value}>
-              {label}
-            </option>
-          ))}
-        </select>
-      </label>
-      {params.has('actorId') && (
-        <button className="secondary" onClick={() => setFilter('actorId', '')}>
-          Все сотрудники
-        </button>
-      )}
+      <div className="list-filters">
+        <label>
+          Действие
+          <select
+            value={params.get('action') ?? ''}
+            onChange={(event) => setFilter('action', event.target.value)}
+          >
+            <option value="">Все действия</option>
+            {Object.entries(actionLabels).map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+        {params.has('actorId') && (
+          <button
+            className="secondary"
+            onClick={() => setFilter('actorId', '')}
+          >
+            Все сотрудники
+          </button>
+        )}
+      </div>
       <ListControls list={list} />
-      {list.result?.items.map((row) => (
-        <section className="panel" key={row.id}>
-          <h2>
-            {actionLabels[row.action] ?? row.action}
-            {row.safeDetails.number ? ` · ${row.safeDetails.number}` : ''}
-          </h2>
-          <p>
-            {new Date(row.createdAt).toLocaleString('ru-RU', {
-              timeZone: 'Europe/Minsk',
-            })}
-          </p>
-          {row.actorId && (
-            <button
-              className="secondary"
-              onClick={() => setFilter('actorId', row.actorId!)}
-            >
-              {row.actor?.displayName ?? 'Сотрудник'}
-            </button>
-          )}
-          {row.safeDetails.reason && <p>Причина: {row.safeDetails.reason}</p>}
-          {row.safeDetails.effectiveDate && (
-            <p>
-              Хозяйственная дата: {displayDate(row.safeDetails.effectiveDate)}
-            </p>
-          )}
-          {Object.keys(row.safeDetails).length > 0 && (
-            <details>
-              <summary>Детали изменения</summary>
-              <pre className="audit-details">
-                {JSON.stringify(row.safeDetails, null, 2)}
-              </pre>
-            </details>
-          )}
-        </section>
-      ))}
+      <DataTable
+        label="Журнал аудита"
+        rows={list.result?.items ?? []}
+        identify={(row) => row.id}
+        columns={[
+          {
+            label: 'Действие',
+            cell: (row) => (
+              <strong>
+                {actionLabels[row.action] ?? row.action}
+                {row.safeDetails.number ? ` · ${row.safeDetails.number}` : ''}
+              </strong>
+            ),
+          },
+          {
+            label: 'Сотрудник',
+            cell: (row) =>
+              row.actorId ? (
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => setFilter('actorId', row.actorId!)}
+                >
+                  {row.actor?.displayName ?? 'Сотрудник'}
+                </button>
+              ) : (
+                '—'
+              ),
+          },
+          {
+            label: 'Время',
+            cell: (row) =>
+              new Date(row.createdAt).toLocaleString('ru-RU', {
+                timeZone: 'Europe/Minsk',
+              }),
+          },
+          {
+            label: 'Детали',
+            cell: (row) => (
+              <>
+                {row.safeDetails.reason && (
+                  <p>Причина: {row.safeDetails.reason}</p>
+                )}
+                {row.safeDetails.effectiveDate && (
+                  <p>
+                    Хозяйственная дата:{' '}
+                    {displayDate(row.safeDetails.effectiveDate)}
+                  </p>
+                )}
+                {Object.keys(row.safeDetails).length > 0 && (
+                  <details>
+                    <summary>Детали изменения</summary>
+                    <pre className="audit-details">
+                      {JSON.stringify(row.safeDetails, null, 2)}
+                    </pre>
+                  </details>
+                )}
+              </>
+            ),
+          },
+        ]}
+      />
     </>
   );
 }

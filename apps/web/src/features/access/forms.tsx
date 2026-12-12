@@ -1,4 +1,6 @@
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { Eye, EyeOff } from 'lucide-react';
+import { Link } from 'react-router';
 import type { Role } from '../../lib/api';
 
 export const labels: Record<Role, string> = {
@@ -12,39 +14,73 @@ export const field = (data: FormData, name: string) =>
 export const message = (reason: unknown) =>
   reason instanceof Error ? reason.message : 'Не удалось выполнить действие';
 
+export function RequiredField({
+  label,
+  children,
+}: {
+  label: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <div className="required-field">
+      <label>
+        {label}
+        {children}
+      </label>
+    </div>
+  );
+}
+
 export function ActionForm({
   children,
   label,
   action,
+  secondary,
+  cancelTo,
 }: {
   children?: ReactNode;
   label: string;
   action: (data: FormData) => Promise<void>;
+  secondary?: boolean;
+  cancelTo?: string;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const submitting = useRef(false);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (submitting.current) return;
+    submitting.current = true;
     const form = event.currentTarget;
     setBusy(true);
     setError('');
     try {
       await action(new FormData(form));
       for (const input of form.querySelectorAll<HTMLInputElement>(
-        'input[type="password"]',
+        'input[data-password]',
       ))
         input.value = '';
     } catch (reason) {
       setError(message(reason));
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   }
   return (
-    <form onSubmit={submit}>
+    <form onSubmit={submit} aria-busy={busy}>
       <fieldset className="form-fields" disabled={busy}>
         {children}
-        <button>{busy ? 'Подождите…' : label}</button>
+        <div className="form-actions">
+          <button type="submit" className={secondary ? 'secondary' : undefined}>
+            {busy ? 'Подождите…' : label}
+          </button>
+          {cancelTo && (
+            <Link className="button secondary" to={cancelTo}>
+              Отмена
+            </Link>
+          )}
+        </div>
       </fieldset>
       {error && (
         <p className="error" role="alert">
@@ -86,29 +122,32 @@ export function Password({
   show?: boolean;
 }) {
   const [visible, setVisible] = useState(false);
+  const id = useId();
   return (
-    <>
-      <label>
-        {label}
+    <div className="password-field">
+      <label htmlFor={id}>{label}</label>
+      <div className="password-input">
         <input
+          id={id}
           name={name}
+          data-password
           type={visible ? 'text' : 'password'}
           required
           minLength={fresh ? 12 : 1}
           maxLength={128}
           autoComplete={fresh ? 'new-password' : 'current-password'}
         />
-      </label>
-      {show && (
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={visible}
-            onChange={(event) => setVisible(event.target.checked)}
-          />
-          Показать пароль
-        </label>
-      )}
-    </>
+        {show && (
+          <button
+            type="button"
+            className="icon-button password-toggle"
+            aria-label={visible ? 'Скрыть пароль' : 'Показать пароль'}
+            onClick={() => setVisible(!visible)}
+          >
+            {visible ? <EyeOff size={19} /> : <Eye size={19} />}
+          </button>
+        )}
+      </div>
+    </div>
   );
 }
