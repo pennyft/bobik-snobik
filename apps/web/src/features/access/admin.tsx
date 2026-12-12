@@ -19,7 +19,7 @@ export const directories = {
 };
 type Directory = keyof typeof directories;
 
-export function useList<T>(path: string) {
+export function useList<T>(path: string, enabled = true) {
   const [view, setView] = useState<{
     path: string;
     page: number;
@@ -38,6 +38,7 @@ export function useList<T>(path: string) {
     let ignore = false;
     setResult(undefined);
     setError('');
+    if (!enabled) return;
     const query = new URLSearchParams(queryString);
     query.set('page', String(page));
     query.set('search', search);
@@ -51,7 +52,7 @@ export function useList<T>(path: string) {
     return () => {
       ignore = true;
     };
-  }, [endpoint, queryString, path, page, search, revision]);
+  }, [endpoint, queryString, path, page, search, revision, enabled]);
   return {
     result,
     error,

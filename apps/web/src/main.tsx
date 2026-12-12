@@ -1,6 +1,13 @@
-import { StrictMode, useEffect, useState } from 'react';
+import { lazy, StrictMode, Suspense, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BrowserRouter, Link, Navigate, Route, Routes } from 'react-router';
+import {
+  BrowserRouter,
+  Link,
+  Navigate,
+  Route,
+  Routes,
+  useLocation,
+} from 'react-router';
 import { api, RequestError, type Role, type User } from './lib/api';
 import {
   AppShell,
@@ -9,6 +16,14 @@ import {
   SectionHeading,
 } from './components/workspace';
 import { Dashboard } from './features/dashboard';
+import {
+  clearDrafts,
+  countDrafts,
+  storageFailure,
+  verifyDraftAccess,
+} from './lib/drafts';
+import { useConnection } from './lib/use-connection';
+import { AppUpdate, PushSettings, deviceSubscription } from './features/pwa';
 import {
   AuditHistory,
   BackdateForm,
@@ -40,6 +55,10 @@ import {
 } from './features/access/forms';
 import '@fontsource-variable/inter/wght.css';
 import './styles/tokens.css';
+
+const Reports = lazy(() =>
+  import('./features/reports').then((module) => ({ default: module.Reports })),
+);
 
 function ConnectionStatus() {
   const [status, setStatus] = useState('Проверяем подключение…');
@@ -102,21 +121,59 @@ function App() {
   const [account, setAccount] = useState<User | null>();
   const [checkError, setCheckError] = useState('');
   const [selected, setSelected] = useState<{ accountId: string; role: Role }>();
+  const [draftWarning, setDraftWarning] = useState('');
+  const network = useConnection();
+  const [sessionChecked, setSessionChecked] = useState(false);
+  const accountRef = useRef<User | null>(null);
+  const location = useLocation();
+  const returnTo = location.state?.from;
+  const notificationPath =
+    typeof returnTo === 'string' &&
+    /^\/admin\/corrections\?operationId=[a-f0-9-]{36}$/i.test(returnTo)
+      ? returnTo
+      : '/';
+  async function accept(user: User) {
+    try {
+      await verifyDraftAccess(
+        user.id,
+        JSON.stringify({
+          roles: [...user.roles].sort(),
+          temporary: user.mustChangePassword,
+        }),
+      );
+      setDraftWarning('');
+    } catch {
+      setDraftWarning(storageFailure);
+    }
+    accountRef.current = user;
+    setAccount(user);
+    setSessionChecked(true);
+  }
   useEffect(() => {
     let active = true;
+    if (!network) setSessionChecked(false);
     function ended() {
-      if (active) setAccount(null);
+      if (!active) return;
+      const previous = accountRef.current;
+      accountRef.current = null;
+      if (previous)
+        void clearDrafts(previous.id).catch(() =>
+          setDraftWarning(storageFailure),
+        );
+      setAccount(null);
+      setSessionChecked(false);
     }
     async function refresh() {
       try {
         const user = await readAccount();
         if (active) {
-          setAccount(user);
+          await accept(user);
           setCheckError('');
         }
       } catch (reason) {
         if (!active) return;
-        setAccount(null);
+        if (reason instanceof RequestError && reason.status === 401) ended();
+        else setAccount((previous) => previous ?? null);
         setCheckError(
           reason instanceof RequestError && reason.status === 401
             ? ''
@@ -126,13 +183,11 @@ function App() {
     }
     void refresh();
     window.addEventListener('session-ended', ended);
-    window.addEventListener('online', refresh);
     return () => {
       active = false;
       window.removeEventListener('session-ended', ended);
-      window.removeEventListener('online', refresh);
     };
-  }, []);
+  }, [network]);
   const access = permissions(account?.roles ?? []);
   const admin = access.admin;
   const allDirectories = admin || account?.roles.includes('B');
@@ -187,7 +242,7 @@ function App() {
               oldPassword: field(values, 'oldPassword'),
               newPassword: field(values, 'newPassword'),
             });
-            setAccount(await readAccount());
+            await accept(await readAccount());
           }}
         >
           <Password name="oldPassword" label="Текущий пароль" />
@@ -199,11 +254,37 @@ function App() {
           label="Выйти"
           secondary
           action={async () => {
-            await api('/auth/logout', 'POST');
+            if (account) {
+              let warning = '';
+              try {
+                if (await countDrafts(account.id))
+                  warning =
+                    'На устройстве есть черновики. При выходе они будут удалены. Выйти?';
+              } catch {
+                warning =
+                  'Не удалось проверить черновики на устройстве. Выйти?';
+              }
+              if (warning && !window.confirm(warning)) return;
+              const subscription = await deviceSubscription();
+              await api(
+                '/auth/logout',
+                'POST',
+                subscription ? { endpoint: subscription.endpoint } : undefined,
+              );
+              await subscription?.unsubscribe().catch(() => false);
+              await clearDrafts(account.id).catch(() =>
+                setDraftWarning(storageFailure),
+              );
+            }
+            accountRef.current = null;
             setAccount(null);
+            setSessionChecked(false);
           }}
         />
       </div>
+      {account && !account.mustChangePassword && access.admin && (
+        <PushSettings />
+      )}
     </div>
   );
   const login = (
@@ -222,7 +303,7 @@ function App() {
             password: field(values, 'password'),
           });
           setCheckError('');
-          setAccount(user);
+          await accept(user);
         }}
       >
         <RequiredField label="Логин">
@@ -232,8 +313,25 @@ function App() {
       </ActionForm>
     </section>
   );
+  const draftPaths = [
+    ...(canPost
+      ? [
+          ['/raw-batches/new', 'Приём сырья'],
+          ['/production/new', 'Выпуск продукции'],
+          ['/write-offs/new', 'Списание'],
+        ]
+      : []),
+    ...(canShip ? [['/shipments/new', 'Отгрузка']] : []),
+  ];
   return (
-    <InventoryState key={account?.id}>
+    <InventoryState
+      key={account?.id}
+      draftAccess={
+        account && !account.mustChangePassword
+          ? { userId: account.id, online: network && sessionChecked }
+          : null
+      }
+    >
       <AppShell
         account={account && !account.mustChangePassword ? account : undefined}
         directoryPath={allowed.length ? directoryPath : undefined}
@@ -244,6 +342,8 @@ function App() {
         }}
       >
         <PendingInventory />
+        <AppUpdate />
+        {draftWarning && <p role="alert">{draftWarning}</p>}
         {account === undefined ? (
           <p role="status">Проверяем сеанс…</p>
         ) : !account ? (
@@ -258,8 +358,30 @@ function App() {
               }
             />
             <Route path="/login" element={login} />
-            <Route path="*" element={<Navigate to="/login" replace />} />
+            <Route
+              path="*"
+              element={
+                <Navigate
+                  to="/login"
+                  replace
+                  state={{ from: location.pathname + location.search }}
+                />
+              }
+            />
           </Routes>
+        ) : !network &&
+          !draftPaths.some(([path]) => path === location.pathname) ? (
+          <section className="panel stack">
+            <SectionHeading
+              title="Сервер недоступен"
+              note="На этом устройстве доступны черновики. Остатки и журнал обновятся после подключения."
+            />
+            {draftPaths.map(([path, title]) => (
+              <Link className="button secondary" key={path} to={path!}>
+                {title}
+              </Link>
+            ))}
+          </section>
         ) : account.mustChangePassword ? (
           <Routes>
             <Route path="/profile" element={profile} />
@@ -273,7 +395,10 @@ function App() {
                 <Dashboard key={role} role={role} roles={account.roles} />
               }
             />
-            <Route path="/login" element={<Navigate to="/" replace />} />
+            <Route
+              path="/login"
+              element={<Navigate to={notificationPath} replace />}
+            />
             <Route
               path="/raw-batches"
               element={
@@ -398,6 +523,18 @@ function App() {
               path="/audit"
               element={canAudit ? <AuditHistory /> : denied}
             />
+            <Route
+              path="/reports"
+              element={
+                canAudit ? (
+                  <Suspense fallback={<p role="status">Загрузка отчётов…</p>}>
+                    <Reports />
+                  </Suspense>
+                ) : (
+                  denied
+                )
+              }
+            />
             <Route path="/profile" element={profile} />
             <Route
               path="/admin/users"
@@ -407,7 +544,7 @@ function App() {
                     accountChanged={async (id) => {
                       if (id !== account.id) return;
                       try {
-                        setAccount(await readAccount());
+                        await accept(await readAccount());
                       } catch (reason) {
                         if (
                           reason instanceof RequestError &&

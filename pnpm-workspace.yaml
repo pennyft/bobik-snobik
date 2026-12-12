@@ -5,4 +5,6 @@ packages:
 overrides:
   '@prisma/config>deepmerge-ts': 8.0.0
   '@prisma/config>effect': 3.22.1
+  'exceljs>unzipper': 0.12.5
+  'exceljs>uuid': 11.1.1
   'workbox-build>glob': 14.0.6

@@ -159,7 +159,9 @@ export function AppShell({
   const admin = [
     ...(access.admin ? [corrections, employees] : []),
     ...(directoryPath ? [directory] : []),
-    ...(access.audit ? [audit] : []),
+    ...(access.audit
+      ? [{ to: '/reports', label: 'Отчёты', icon: ClipboardList }, audit]
+      : []),
   ];
   const mobile = [
     home,

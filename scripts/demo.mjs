@@ -57,7 +57,7 @@ async function activate(login, temp) {
   });
   if (!health.ok) throw Error('Start the demo with pnpm dev first');
   const bootstrap = execSync(
-    'pnpm --silent --filter @bobik/api admin:create admin "Demo administrator"',
+    'pnpm --silent --filter @bobik/api admin:create admin "Демо администратор"',
     {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'inherit'],
@@ -111,6 +111,59 @@ async function activate(login, temp) {
     'Демо · Магазин «Хвост»',
     'Демо · Центр «Мокрый нос»',
   ]);
+  const day = (offset) =>
+    new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Minsk' }).format(
+      new Date(Date.now() + offset * 86400000),
+    );
+  const historical = (kind, effectiveDate, details) =>
+    api(
+      '/admin/operations',
+      { kind, payload: { ...details, effectiveDate } },
+      a,
+      true,
+    );
+  const earlierReceipt = await historical('RECEIPT', day(-12), {
+    materialTypeId: m[3],
+    supplierId: s[2],
+    weight: '248.620',
+  });
+  const earlierRun = await historical('PRODUCTION', day(-10), {
+    inputs: [
+      { batchId: earlierReceipt.balances[0].batchId, weight: '175.480' },
+    ],
+    outputs: [{ productTypeId: p[3], weight: '155.625' }],
+  });
+  const earlierBatch = earlierRun.balances.find((batch) =>
+    batch.number.startsWith('Г-'),
+  );
+  await historical('SHIPMENT', day(-8), {
+    customerId: c[2],
+    items: [{ batchId: earlierBatch.batchId, weight: '72.500' }],
+  });
+  const initialWriteOff = await historical('WRITE_OFF', day(-7), {
+    batchId: earlierBatch.batchId,
+    weight: '3.200',
+    reason: 'Повреждение упаковки',
+  });
+  await api(
+    '/corrections',
+    {
+      originalOperationId: initialWriteOff.operationId,
+      effectiveDate: day(-6),
+      reason: 'Уточнение веса после контрольного взвешивания',
+      replacement: {
+        kind: 'WRITE_OFF',
+        payload: {
+          batchId: earlierBatch.batchId,
+          weight: '2.750',
+          effectiveDate: day(-6),
+          reason: 'Повреждение упаковки, вес подтверждён',
+        },
+      },
+    },
+    a,
+    true,
+  );
   const raw = [];
   for (const [i, j, w] of [
     [0, 0, '280.500'],
@@ -196,7 +249,12 @@ async function activate(login, temp) {
       true,
     );
   }
-  console.log('DONE');
+  const balances = await api('/reports/balances', null, act.B);
+  const shipments = await api('/reports/shipments', null, act.B);
+  const writeOffs = await api('/reports/write-offs', null, act.B);
+  console.log(
+    `DEMO: ${balances.total} партий, ${shipments.total} строк отгрузки, ${writeOffs.total} строк списания и сторно`,
+  );
 })().catch((e) => {
   console.error(e.message);
   process.exitCode = 1;

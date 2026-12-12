@@ -7,6 +7,7 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'prompt',
+      injectRegister: false,
       manifest: {
         name: 'Бобик Снобик',
         short_name: 'Бобик Снобик',
@@ -16,13 +17,22 @@ export default defineConfig({
         display: 'standalone',
         theme_color: '#F7F6F2',
         background_color: '#F7F6F2',
-        icons: [192, 512].map((size) => ({
-          src: `/icon-${size}.png`,
-          sizes: `${size}x${size}`,
-          type: 'image/png',
-        })),
+        icons: [
+          ...[192, 512].map((size) => ({
+            src: `/icon-${size}.png`,
+            sizes: `${size}x${size}`,
+            type: 'image/png',
+          })),
+          {
+            src: '/icon-512.png',
+            sizes: '512x512',
+            type: 'image/png',
+            purpose: 'maskable',
+          },
+        ],
       },
       workbox: {
+        importScripts: ['/push-handlers.js'],
         globPatterns: ['**/*.{js,css,html,png,woff2}'],
         navigateFallbackDenylist: [/^\/api(?:[/?]|$)/, /^\/health(?:[/?]|$)/],
         runtimeCaching: [],

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useContext, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { Plus } from 'lucide-react';
 import { DataTable, SectionHeading } from '../components/workspace';
@@ -7,6 +7,7 @@ import { ActionForm, field, RequiredField } from './access/forms';
 import { ListControls, useList } from './access/admin';
 import {
   PostingForm,
+  DraftText,
   Picker,
   batchTitle,
   directoryTitle,
@@ -15,6 +16,7 @@ import {
   weight,
   type Batch,
 } from './inventory';
+import { DraftInput } from '../lib/drafts';
 
 type Kind = 'RECEIPT' | 'PRODUCTION' | 'SHIPMENT' | 'WRITE_OFF';
 const labels: Record<Kind, string> = {
@@ -110,7 +112,7 @@ function Weight({
 }) {
   return (
     <RequiredField label={label}>
-      <input name={name} inputMode="decimal" required maxLength={16} />
+      <DraftText name={name} />
     </RequiredField>
   );
 }
@@ -121,15 +123,25 @@ function Reason({
   label?: string;
   name?: string;
 }) {
+  const value = new URLSearchParams(useContext(DraftInput)).get(name) ?? '';
   return (
     <RequiredField label={label}>
-      <textarea name={name} required maxLength={500} rows={3} />
+      <textarea
+        name={name}
+        required
+        maxLength={500}
+        rows={3}
+        defaultValue={value}
+      />
     </RequiredField>
   );
 }
 
 function ShipmentFields() {
-  const [rows, setRows] = useState([0]);
+  const saved = new URLSearchParams(useContext(DraftInput))
+    .getAll('shipmentRow')
+    .map(Number);
+  const [rows, setRows] = useState(saved.length ? saved : [0]);
   return (
     <>
       <Directory type="customers" label="Получатель" name="customer" />
@@ -146,6 +158,7 @@ function ShipmentFields() {
           {rows.length > 1 && (
             <button
               type="button"
+              data-draft-row
               className="secondary"
               onClick={() => setRows(rows.filter((row) => row !== id))}
             >
@@ -156,6 +169,7 @@ function ShipmentFields() {
       ))}
       <button
         type="button"
+        data-draft-row
         className="secondary"
         disabled={rows.length >= 100}
         onClick={() => setRows([...rows, Math.max(...rows) + 1])}
@@ -188,12 +202,16 @@ function DocumentFields({ kind }: { kind: Kind }) {
 }
 
 function WriteOffFields() {
-  const [kind, setKind] = useState<Batch['kind'] | ''>('');
+  const saved = new URLSearchParams(useContext(DraftInput)).get('batchKind');
+  const [kind, setKind] = useState<Batch['kind'] | ''>(
+    saved === 'RAW' || saved === 'PRODUCT' ? saved : '',
+  );
   return (
     <>
       <label>
         Тип партии
         <select
+          name="batchKind"
           value={kind}
           onChange={(event) =>
             setKind(event.target.value as Batch['kind'] | '')
@@ -637,7 +655,7 @@ type Event = {
   actor?: { displayName: string };
   safeDetails: { number?: string; reason?: string; effectiveDate?: string };
 };
-const actionLabels: Record<string, string> = {
+export const actionLabels: Record<string, string> = {
   RECEIPT_POSTED: 'Приём проведён',
   PRODUCTION_POSTED: 'Выпуск проведён',
   SHIPMENT_POSTED: 'Отгрузка проведена',
@@ -653,6 +671,7 @@ const actionLabels: Record<string, string> = {
   DIRECTORY_CREATED: 'Создание записи справочника',
   DIRECTORY_UPDATED: 'Изменение записи справочника',
   ADMIN_BOOTSTRAPPED: 'Создание первого администратора',
+  REPORT_EXPORTED: 'Экспорт отчёта',
 };
 export function AuditHistory() {
   const [params, setParams] = useSearchParams();

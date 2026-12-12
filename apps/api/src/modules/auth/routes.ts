@@ -28,6 +28,7 @@ export const passwordBody = z.strictObject({
   oldPassword: existingPassword,
   newPassword,
 });
+const logoutBody = z.strictObject({ endpoint: z.string().url().max(2048) });
 
 export function registerAuth(
   app: FastifyInstance,
@@ -154,6 +155,13 @@ export function registerAuth(
           allowTemporary: true,
           db,
         });
+        if (request.body !== undefined) {
+          const { endpoint } = logoutBody.parse(request.body);
+          await db.pushSubscription.updateMany({
+            where: { endpoint, userId: record.userId },
+            data: { active: false },
+          });
+        }
         await db.session.update({
           where: { id: record.id },
           data: { revokedAt: new Date() },

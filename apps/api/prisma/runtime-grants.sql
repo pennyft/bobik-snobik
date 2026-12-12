@@ -11,6 +11,10 @@ GRANT INSERT, UPDATE ON users, sessions, material_types, product_types, supplier
 GRANT DELETE ON sessions TO :"runtime_role";
 GRANT INSERT, DELETE ON user_roles TO :"runtime_role";
 GRANT INSERT ON audit_logs TO :"runtime_role";
+GRANT INSERT ON push_subscriptions, notification_deliveries TO :"runtime_role";
+GRANT UPDATE (p256dh, auth, active) ON push_subscriptions TO :"runtime_role";
+GRANT UPDATE (status, attempts, next_attempt_at) ON notification_outbox TO :"runtime_role";
+GRANT UPDATE (status, attempts) ON notification_deliveries TO :"runtime_role";
 GRANT INSERT ON batches, operations, receipts, production_runs, production_inputs,
   production_outputs, stock_movements, notification_outbox, shipments, shipment_items,
   write_offs, corrections TO :"runtime_role";

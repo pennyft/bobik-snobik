@@ -539,6 +539,33 @@ img {
 fieldset {
   min-inline-size: 0;
 }
+.report-panel {
+  display: grid;
+  gap: 16px;
+  margin-block-end: 16px;
+}
+.report-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  align-items: start;
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.report-fields > button {
+  grid-column: 1 / -1;
+  justify-self: start;
+}
+.report-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.report-panel td {
+  overflow-wrap: anywhere;
+}
 label,
 .password-field {
   display: grid;

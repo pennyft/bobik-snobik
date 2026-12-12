@@ -24,12 +24,13 @@ export class RequestError extends Error {
   }
 }
 
-export async function api<T>(
+async function request(
   path: string,
   method = 'GET',
   body?: object,
   idempotencyKey?: string,
-): Promise<T> {
+  timeout = 15000,
+): Promise<Response> {
   const headers = new Headers();
   if (method !== 'GET' && path !== '/auth/login') {
     const result = await api<{ csrfToken: string }>('/auth/csrf');
@@ -44,9 +45,10 @@ export async function api<T>(
       headers,
       cache: 'no-store',
       body: body && JSON.stringify(body),
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(timeout),
     });
   } catch {
+    window.dispatchEvent(new Event('api-unavailable'));
     throw new RequestError(0, 'Нет связи с сервером. Проверьте подключение.');
   }
   if (!response.ok) {
@@ -64,5 +66,25 @@ export async function api<T>(
       result?.error?.code,
     );
   }
+  return response;
+}
+
+export async function api<T>(
+  path: string,
+  method = 'GET',
+  body?: object,
+  key?: string,
+): Promise<T> {
+  const response = await request(path, method, body, key);
   return response.status === 204 ? (undefined as T) : response.json();
+}
+
+export async function downloadReport(path: string, filename: string) {
+  const response = await request(path, 'GET', undefined, undefined, 60000);
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

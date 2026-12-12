@@ -69,6 +69,11 @@ const shippingHistory = {
   icon: History,
 };
 const audit = { to: '/audit', label: 'Аудит', icon: ClipboardList };
+const reports = {
+  to: '/reports',
+  label: 'Сформировать отчёт',
+  icon: ClipboardList,
+};
 const correction = {
   to: '/admin/corrections/new',
   label: 'Корректировка',
@@ -262,12 +267,19 @@ export function Dashboard({ role, roles }: { role: Role; roles: Role[] }) {
     role === 'A'
       ? adminActions.length
         ? adminActions
-        : [correction, backdate, users, directories]
+        : [reports, correction, backdate, users, directories]
       : role === 'P'
         ? [receipt, production, writeOff, productStock]
         : role === 'S'
           ? [shipment, productStock, shippingHistory]
-          : [rawStock, productStock, productionHistory, shippingHistory, audit];
+          : [
+              reports,
+              rawStock,
+              productStock,
+              productionHistory,
+              shippingHistory,
+              audit,
+            ];
 
   return (
     <div className={`dashboard dashboard-${role}`}>

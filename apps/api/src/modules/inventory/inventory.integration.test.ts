@@ -6,6 +6,10 @@ import { hashPassword, temporaryPassword } from '../auth/password.js';
 import { roleLinks } from '../users/routes.js';
 import type { RoleCode } from '@prisma/client';
 import { businessDay } from './service.js';
+import Fastify from 'fastify';
+import { registerErrors } from '../../lib/http.js';
+import { createAuth } from '../auth/session.js';
+import { registerPush } from '../push/routes.js';
 
 const ownerUrl = process.env.TEST_DATABASE_URL;
 const runtimeUrl = process.env.TEST_RUNTIME_DATABASE_URL;
@@ -29,6 +33,55 @@ let producer: Session, colleague: Session, sales: Session, accountant: Session;
 let materialId: string, supplierId: string, productId: string, adminId: string;
 let admin: Session, customerId: string;
 const users: string[] = [];
+const day = (offset: number) =>
+  businessDay(new Date(Date.now() + offset * 86400000));
+
+it('разрешает подписку только администратору и отзывает её при выходе с устройства', async () => {
+  const push = Fastify();
+  registerErrors(push);
+  registerPush(
+    push,
+    runtime,
+    createAuth(runtime, { origins: [origin], secureCookies: true }),
+    {
+      subject: 'mailto:push@example.invalid',
+      publicKey: 'integration',
+      privateKey: 'integration',
+    },
+  );
+  const endpoint = `https://fcm.googleapis.com/fcm/send/${randomUUID()}`;
+  const device = (await actor('A', '-push')).session;
+  const key = Buffer.alloc(65, 4).toString('base64url');
+  const authKey = Buffer.alloc(16, 1).toString('base64url');
+  const subscribe = (session: Session, address = endpoint) =>
+    push.inject({
+      method: 'POST',
+      url: '/push/subscriptions',
+      headers: { cookie: session.cookie, 'x-csrf-token': session.csrf, origin },
+      payload: { endpoint: address, p256dh: key, auth: authKey },
+    });
+  try {
+    expect((await subscribe(accountant)).statusCode).toBe(403);
+    expect(
+      (await subscribe(device, 'https://127.0.0.1/private')).statusCode,
+    ).toBe(400);
+    expect((await subscribe(device)).statusCode).toBe(204);
+    expect((await subscribe(admin)).statusCode).toBe(403);
+    expect(
+      (await db.pushSubscription.findUniqueOrThrow({ where: { endpoint } }))
+        .active,
+    ).toBe(true);
+    expect(
+      (await route('POST', '/auth/logout', device, { endpoint })).statusCode,
+    ).toBe(204);
+    expect(
+      (await db.pushSubscription.findUniqueOrThrow({ where: { endpoint } }))
+        .active,
+    ).toBe(false);
+  } finally {
+    await push.close();
+  }
+});
 
 const ship = (...items: { batchId: string; weight: string }[]) => ({
   customerId,
@@ -90,6 +143,89 @@ async function output(weight = '500', effectiveDate?: string) {
     receiptId: raw.operationId,
   };
 }
+
+it('сверяет исторические остатки, отгрузки, списания и движение с журналом и ограничивает доступ к отчётам', async () => {
+  const run = await output('500.123', day(-3));
+  const shipment = {
+    ...ship({ batchId: run.batchId, weight: '200.002' }),
+    effectiveDate: day(-2),
+  };
+  await posted(
+    await post('/admin/operations', admin, {
+      kind: 'SHIPMENT',
+      payload: shipment,
+    }),
+  );
+  await posted(
+    await post('/write-offs', producer, writeOff(run.batchId, '5.001')),
+  );
+  const report = async (type: string, query = '') => {
+    const response = await route(
+      'GET',
+      `/reports/${type}?batchId=${run.batchId}${query}`,
+      accountant,
+    );
+    expect(response.statusCode, response.body).toBe(200);
+    return response.json();
+  };
+  expect((await report('balances', `&dateTo=${day(-3)}`)).weight).toBe(
+    '500.123',
+  );
+  expect((await report('balances')).weight).toBe('295.120');
+  expect((await report('batch-movement')).total).toBe(3);
+  const shipments = await report(
+    'shipments',
+    `&dateFrom=${day(-2)}&dateTo=${day(-2)}`,
+  );
+  expect(shipments.weight).toBe('200.002');
+  expect(shipments.groups).toEqual([
+    { name: expect.any(String), weight: '200.002' },
+  ]);
+  expect((await report('write-offs')).weight).toBe('5.001');
+  for (const path of [
+    '/reports/balances',
+    '/reports/balances/export?format=pdf',
+    '/audit/actors',
+  ])
+    expect((await route('GET', path, producer)).statusCode).toBe(403);
+});
+
+it('выдаёт XLSX и PDF с одинаковым фильтром и регистрирует формирование файлов в аудите', async () => {
+  const run = await output();
+  const reason = '=HYPERLINK("https://example.invalid")';
+  await posted(
+    await post(
+      '/write-offs',
+      producer,
+      writeOff(run.batchId, '12.125', reason),
+    ),
+  );
+  const base = `/reports/write-offs/export?batchId=${run.batchId}&format=`;
+  const spreadsheet = await route('GET', `${base}xlsx`, accountant);
+  expect(spreadsheet.statusCode, spreadsheet.body.slice(0, 250)).toBe(200);
+  const { default: ExcelJS } = await import('exceljs');
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(new Uint8Array(spreadsheet.rawPayload).buffer);
+  expect(workbook.worksheets[0]?.getCell('F4').value).toBe(reason);
+  expect(workbook.worksheets[0]?.getCell('G4').value).toBe(12.125);
+  const pdf = await route('GET', `${base}pdf`, accountant);
+  expect(pdf.statusCode, pdf.body.slice(0, 250)).toBe(200);
+  expect(pdf.rawPayload.subarray(0, 5).toString()).toBe('%PDF-');
+  const records = await route(
+    'GET',
+    '/reports/audit?action=REPORT_EXPORTED&pageSize=10',
+    admin,
+  );
+  expect(records.statusCode, records.body).toBe(200);
+  expect(
+    records.json().rows.map((entry: { cells: string[] }) => entry.cells[4]),
+  ).toEqual(
+    expect.arrayContaining([
+      expect.stringContaining('"format": "pdf"'),
+      expect.stringContaining('"format": "xlsx"'),
+    ]),
+  );
+});
 
 it('отгружает несколько партий атомарно, исключает дубли и повторное проведение', async () => {
   const a = await output('450.003');
@@ -257,8 +393,6 @@ it('проводит полный цикл и сохраняет аудит пе
 });
 
 it('проверяет префиксные остатки при задней дате даже при положительном текущем остатке', async () => {
-  const day = (offset: number) =>
-    businessDay(new Date(Date.now() + offset * 86400000));
   const a = await output('500', day(-4));
   const shipment = await posted(
     await post('/admin/operations', admin, {

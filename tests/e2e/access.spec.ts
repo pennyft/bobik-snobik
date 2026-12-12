@@ -374,6 +374,28 @@ test('показывает кабинеты по ролям и сохраняе�
       expect(
         await target.evaluate(() => document.documentElement.scrollWidth),
       ).toBe(320);
+      if (role === 'B') {
+        await section(target, 'Отчёты');
+        await target
+          .getByRole('button', { name: 'Сформировать отчёт' })
+          .click();
+        await expect(
+          target.getByRole('table', { name: 'Остатки на дату' }),
+        ).toBeVisible();
+        for (const [label, extension] of [
+          ['Скачать Excel', '.xlsx'],
+          ['Скачать PDF', '.pdf'],
+        ]) {
+          const download = target.waitForEvent('download');
+          await target.getByRole('button', { name: label }).click();
+          expect(
+            (await download).suggestedFilename().endsWith(extension!),
+          ).toBe(true);
+        }
+        expect(
+          await target.evaluate(() => document.documentElement.scrollWidth),
+        ).toBe(320);
+      }
       await target.goto(deniedRoute);
       await expect(
         target.getByRole('heading', { name: 'Доступ запрещён' }),
@@ -402,4 +424,72 @@ test('показывает кабинеты по ролям и сохраняе�
     .getByRole('link', { name: 'Сырьё' })
     .click();
   await expect(page.getByRole('link', { name: 'Принять сырьё' })).toBeVisible();
+});
+
+test('черновик переживает потерю API и перезагрузку, проведение остаётся ручным', async ({
+  page,
+  context,
+}) => {
+  await page.goto('/login');
+  await page.getByLabel('Логин').fill(producer.login);
+  await page.getByLabel('Пароль', { exact: true }).fill(producer.password!);
+  await page.getByRole('button', { name: 'Войти' }).click();
+  await page.getByRole('link', { name: 'Приём сырья', exact: true }).click();
+  await expect(
+    page.getByRole('option', { name: 'Тестовое сырьё' }),
+  ).toBeAttached();
+  await page
+    .getByRole('combobox', { name: 'Вид сырья' })
+    .selectOption({ label: 'Тестовое сырьё' });
+  await page
+    .getByRole('combobox', { name: 'Поставщик' })
+    .selectOption({ label: 'Тестовый поставщик' });
+  await page.evaluate(() =>
+    navigator.serviceWorker.ready.then(() => undefined),
+  );
+  await page.reload();
+  await expect
+    .poll(() =>
+      page.evaluate(() => Boolean(navigator.serviceWorker.controller)),
+    )
+    .toBe(true);
+  await expect(page.getByRole('combobox', { name: 'Вид сырья' })).toBeVisible();
+  await context.setOffline(true);
+  await expect(
+    page.getByText(/Проведение доступно после восстановления/),
+  ).toBeVisible();
+  await page.getByLabel('Вес сырья, кг').fill('7,321');
+  await page.getByRole('button', { name: 'Сохранить черновик' }).click();
+  await expect(
+    page.getByText('Черновик на устройстве', { exact: true }),
+  ).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Вход' })).toBeVisible();
+  await expect(page.getByLabel('Вес сырья, кг')).toHaveCount(0);
+  await context.setOffline(false);
+  await page.goto('/raw-batches/new');
+  await expect(page.getByLabel('Вес сырья, кг')).toHaveValue('7,321');
+  await page.getByRole('button', { name: 'Проверить данные' }).click();
+  await expect(
+    page.getByRole('heading', { name: 'Подтвердите проведение' }),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Провести', exact: true }).click();
+  await expect(
+    page.getByRole('heading', { name: 'Операция проведена' }),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Новая операция' }).click();
+  await page.getByLabel('Вес сырья, кг').fill('10,123');
+  await page.getByRole('button', { name: 'Сохранить черновик' }).click();
+  await expect(
+    page.getByText('Черновик на устройстве', { exact: true }),
+  ).toBeVisible();
+  await page.goto('/profile');
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.getByRole('button', { name: 'Выйти' }).click();
+  await expect(page.getByRole('heading', { name: 'Вход' })).toBeVisible();
+  await page.getByLabel('Логин').fill(producer.login);
+  await page.getByLabel('Пароль', { exact: true }).fill(producer.password!);
+  await page.getByRole('button', { name: 'Войти' }).click();
+  await page.getByRole('link', { name: 'Приём сырья', exact: true }).click();
+  await expect(page.getByLabel('Вес сырья, кг')).toHaveValue('');
 });

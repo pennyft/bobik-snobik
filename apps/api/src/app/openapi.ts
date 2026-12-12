@@ -9,6 +9,7 @@ type Contract = {
   idempotent?: boolean;
   public?: boolean;
   response?: z.ZodType;
+  downloads?: readonly string[];
 };
 
 declare module 'fastify' {
@@ -130,6 +131,16 @@ export function registerOpenApi(app: FastifyInstance, secureCookies: boolean) {
                 content: {
                   'application/json': { schema: json(info.response) },
                 },
+              }
+            : {}),
+          ...(info.downloads
+            ? {
+                content: Object.fromEntries(
+                  info.downloads.map((type) => [
+                    type,
+                    { schema: { type: 'string', format: 'binary' } },
+                  ]),
+                ),
               }
             : {}),
         },
