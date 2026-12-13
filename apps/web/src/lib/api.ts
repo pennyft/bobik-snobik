@@ -24,6 +24,10 @@ export class RequestError extends Error {
   }
 }
 
+let accountId: string | undefined;
+export function bindAccount(id?: string) {
+  accountId = id;
+}
 async function request(
   path: string,
   method = 'GET',
@@ -31,9 +35,18 @@ async function request(
   idempotencyKey?: string,
   timeout = 15000,
 ): Promise<Response> {
+  const expected = accountId;
   const headers = new Headers();
+  if (expected && path !== '/auth/me' && path !== '/auth/login')
+    headers.set('X-Bobik-Account', expected);
   if (method !== 'GET' && path !== '/auth/login') {
     const result = await api<{ csrfToken: string }>('/auth/csrf');
+    if (expected !== accountId)
+      throw new RequestError(
+        409,
+        'Сотрудник изменился. Проверьте текущий сеанс.',
+        'ACCOUNT_CHANGED',
+      );
     headers.set('X-CSRF-Token', result.csrfToken);
   }
   if (body) headers.set('Content-Type', 'application/json');
@@ -60,6 +73,8 @@ async function request(
       window.dispatchEvent(new Event('session-ended'));
     }
     const result = await response.json().catch(() => null);
+    if (result?.error?.code === 'ACCOUNT_CHANGED')
+      window.dispatchEvent(new Event('account-changed'));
     throw new RequestError(
       response.status,
       result?.error?.message ?? 'Сервис временно недоступен',
@@ -74,7 +89,14 @@ export async function api<T>(
   method = 'GET',
   body?: object,
   key?: string,
+  expectedUser?: string,
 ): Promise<T> {
+  if (expectedUser && expectedUser !== accountId)
+    throw new RequestError(
+      409,
+      'Сотрудник изменился. Проверьте текущий сеанс.',
+      'ACCOUNT_CHANGED',
+    );
   const response = await request(path, method, body, key);
   return response.status === 204 ? (undefined as T) : response.json();
 }

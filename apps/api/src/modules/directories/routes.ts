@@ -45,6 +45,7 @@ type Row = {
 };
 type Filter = { active?: boolean; nameNormalized?: { contains: string } };
 type Directory = {
+  findUniqueOrThrow(args: { where: { id: string } }): Promise<Row>;
   findMany(args: {
     where: Filter;
     orderBy: { nameNormalized: 'asc' | 'desc' };
@@ -147,13 +148,16 @@ export function registerDirectories(
           role: 'A',
           db,
         });
+        const before = await table(db, type).findUniqueOrThrow({
+          where: { id },
+        });
         const row = await table(db, type).update({
           where: { id },
           data: { name, nameNormalized: name && normalize(name), active },
         });
         await audit(db, request, 'DIRECTORY_UPDATED', userId, type, id, {
-          name: row.name,
-          active: row.active,
+          before: { name: before.name, active: before.active },
+          after: { name: row.name, active: row.active },
         });
         return display(row);
       });

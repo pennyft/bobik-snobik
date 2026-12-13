@@ -154,7 +154,7 @@ function StockPreview({ kind }: { kind: Batch['kind'] }) {
     `/batches?kind=${kind}&available=true&sort=desc&pageSize=5`,
   );
   return (
-    <section className="dashboard-panel">
+    <section className="stock-column">
       <div className="panel-heading">
         <h2>{title}</h2>
         <Link to={to}>
@@ -281,15 +281,19 @@ export function Dashboard({ role, roles }: { role: Role; roles: Role[] }) {
               audit,
             ];
 
+  const [primary, ...shortcuts] = actions;
   return (
     <div className={`dashboard dashboard-${role}`}>
-      <SectionHeading title={headings[role]} />
+      <SectionHeading
+        title={headings[role]}
+        action={primary && <NavigationTile {...primary} />}
+      />
       <div className="quick-actions" aria-label="Быстрые действия">
-        {actions.map((action) => (
+        {shortcuts.map((action) => (
           <NavigationTile key={action.to} {...action} />
         ))}
       </div>
-      <div className="dashboard-stock">
+      <div className="dashboard-stock dashboard-panel">
         {role !== 'S' && <StockPreview kind="RAW" />}
         <StockPreview kind="PRODUCT" />
       </div>

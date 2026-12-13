@@ -10,8 +10,10 @@ export function buildServer(
     close: () => Promise<void>;
   },
   application?: { prisma: PrismaClient; auth: AuthConfig; vapid?: Vapid },
+  trustedProxyIp?: string,
 ) {
   const app = Fastify({
+    trustProxy: trustedProxyIp ?? false,
     logger: {
       redact: [
         'req.headers.authorization',

@@ -51,3 +51,23 @@ jobs:
           test -n "$E2E_ADMIN_PASSWORD"
           export DATABASE_URL="$TEST_RUNTIME_DATABASE_URL"
           pnpm test:e2e
+      - name: Verify encrypted recovery on disposable CI database
+        env:
+          PGUSER: bobik_ci
+          PGPASSWORD: bobik_disposable_ci
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGDATABASE: bobik_ci
+        run: |
+          export PATH="/usr/lib/postgresql/17/bin:$PATH"
+          node --test tests/ops/recovery.test.mjs
+      - name: Validate production configuration without deployment
+        env:
+          DOMAIN: bobik.invalid
+          SECRETS_DIR: /tmp/bobik-dummy
+          BACKUP_DIR: /tmp/bobik-backups
+          DATA_DISK_PROBE: /tmp/bobik-probe
+        run: |
+          docker compose -f compose.production.yaml --profile maintenance config -q
+          docker compose -f compose.production.yaml --profile maintenance build
+          docker run --rm -e DOMAIN -v "$PWD/infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2.10.2-alpine caddy validate --config /etc/caddy/Caddyfile

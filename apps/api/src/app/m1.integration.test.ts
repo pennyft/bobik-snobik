@@ -186,6 +186,9 @@ describe.sequential('M1 на PostgreSQL', () => {
     expect(me.json()).not.toHaveProperty('user.passwordHash');
   });
 
+  it('не блокирует последовательные успешные входы', async () => {
+    for (let i = 0; i < 11; i++) await loginAs(login, password);
+  });
   it('ограничивает перебор паролей по логину', async () => {
     const name = `unknown-${randomUUID()}`;
     for (let i = 0; i < 10; i++) {
@@ -330,6 +333,13 @@ describe.sequential('M1 на PostgreSQL', () => {
       { name: `${name} архив`, active: false },
     );
     expect(patched.json().active).toBe(false);
+    const update = await db.auditLog.findFirstOrThrow({
+      where: { entityId: directoryId, action: 'DIRECTORY_UPDATED' },
+    });
+    expect(update.safeDetails).toEqual({
+      before: { name, active: true },
+      after: { name: name + ' архив', active: false },
+    });
     const found = await request(
       'GET',
       `/directories/material-types?pageSize=1&search=${encodeURIComponent(name)}`,

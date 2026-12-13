@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import { PrismaClient } from '@prisma/client';
 import { buildServer } from './app/server.js';
 import webPush from 'web-push';
@@ -24,6 +25,10 @@ if (
 ) {
   throw new Error('APP_ORIGIN must be the canonical HTTPS origin');
 }
+const proxy = process.env.TRUSTED_PROXY_IP;
+if (proxy !== undefined && !isIP(proxy))
+  throw new Error('TRUSTED_PROXY_IP must be a single IP');
+if (production && !prisma) throw new Error('DATABASE_URL is required');
 const app = buildServer(
   prisma && {
     check: () => prisma.$queryRaw`SELECT 1`,
@@ -43,6 +48,7 @@ const app = buildServer(
       secureCookies: true,
     },
   },
+  proxy,
 );
 const port = Number(process.env.PORT ?? '3001');
 if (!Number.isInteger(port) || port < 1 || port > 65535)
@@ -54,7 +60,13 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const)
     });
   });
 try {
-  await app.listen({ port, host: '127.0.0.1' });
+  await app.listen({
+    port,
+    host:
+      production && process.env.API_BIND === 'container'
+        ? '0.0.0.0'
+        : '127.0.0.1',
+  });
 } catch (error) {
   app.log.error(error);
   process.exitCode = 1;

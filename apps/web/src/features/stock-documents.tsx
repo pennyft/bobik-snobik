@@ -17,7 +17,7 @@ import {
   weight,
   type Batch,
 } from './inventory';
-import { DraftInput } from '../lib/drafts';
+import { DraftInput, DraftAccess } from '../lib/drafts';
 
 type Kind = 'RECEIPT' | 'PRODUCTION' | 'SHIPMENT' | 'WRITE_OFF';
 const labels: Record<Kind, string> = {
@@ -139,6 +139,8 @@ function Reason({
 }
 
 function ShipmentFields() {
+  const path = '/batches?available=true&kind=PRODUCT';
+  const first = useList<Batch>(path, useContext(DraftAccess)?.online ?? true);
   const saved = new URLSearchParams(useContext(DraftInput))
     .getAll('shipmentRow')
     .map(Number);
@@ -150,8 +152,10 @@ function ShipmentFields() {
         <fieldset className="form-fields stock-line" key={id}>
           <legend>Партия {index + 1}</legend>
           <input type="hidden" name="shipmentRow" value={id} />
-          <BatchChoice
-            kind="PRODUCT"
+          <Picker<Batch>
+            path={path}
+            shared={first}
+            title={batchTitle}
             label={`Партия продукции ${index + 1}`}
             name={`batch-${id}`}
           />

@@ -217,6 +217,16 @@ test('отгружает две партии, списывает, показыв
   const secondProduct = (await product.innerText()).split(': ')[1]!;
 
   await section(page, 'Отгрузки');
+  let batches = 0;
+  page.on('request', (request) => {
+    const url = new URL(request.url());
+    if (
+      url.pathname === '/api/v1/batches' &&
+      url.searchParams.get('available') === 'true' &&
+      url.searchParams.get('kind') === 'PRODUCT'
+    )
+      batches++;
+  });
   await page.getByRole('link', { name: 'Новая отгрузка' }).click();
   await page
     .getByRole('combobox', { name: 'Получатель', exact: true })
@@ -239,6 +249,7 @@ test('отгружает две партии, списывает, показыв
       .getByRole('option', { name: new RegExp(secondProduct) })
       .getAttribute('value'))!,
   );
+  expect(batches).toBe(1);
   await page.getByLabel('Вес строки 2, кг').fill('1');
   await page.getByRole('button', { name: 'Проверить данные' }).click();
   await page.getByRole('button', { name: 'Провести', exact: true }).click();
@@ -512,4 +523,58 @@ test('черновик переживает потерю API и перезагр
   await page.getByRole('button', { name: 'Войти' }).click();
   await page.getByRole('link', { name: 'Приём сырья', exact: true }).click();
   await expect(page.getByLabel('Вес сырья, кг')).toHaveValue('');
+});
+
+test('не перезаписывает чужую редакцию и синхронизирует выход', async ({
+  page,
+  context,
+}) => {
+  await loginForDraft(page);
+  const other = await context.newPage();
+  await other.goto('/raw-batches/new');
+  await expect(other.getByLabel('Вес сырья, кг')).toBeVisible();
+  await page.getByLabel('Вес сырья, кг').fill('1,234');
+  await expect(
+    page.getByText('Черновик на устройстве', { exact: true }),
+  ).toBeVisible();
+  await other.getByLabel('Вес сырья, кг').fill('2,345');
+  await expect(other.getByText(/изменён в другой вкладке/)).toBeVisible();
+  await other.reload();
+  await expect(other.getByLabel('Вес сырья, кг')).toHaveValue('1,234');
+  await page.goto('/profile');
+  page.once('dialog', (d) => d.accept());
+  await page.getByRole('button', { name: 'Выйти' }).click();
+  await expect(other.getByRole('heading', { name: 'Вход' })).toBeVisible();
+});
+async function loginForDraft(page: Page) {
+  await page.goto('/login');
+  await page.getByLabel('Логин').fill(producer.login);
+  await page.getByLabel('Пароль', { exact: true }).fill(producer.password!);
+  await page.getByRole('button', { name: 'Войти' }).click();
+  await page.getByRole('link', { name: 'Приём сырья', exact: true }).click();
+  await expect(page.getByLabel('Вес сырья, кг')).toBeVisible();
+}
+test('не отправляет операцию при ошибке записи pending', async ({ page }) => {
+  await loginForDraft(page);
+  await page
+    .getByRole('combobox', { name: 'Вид сырья' })
+    .selectOption({ label: 'Тестовое сырьё' });
+  await page
+    .getByRole('combobox', { name: 'Поставщик' })
+    .selectOption({ label: 'Тестовый поставщик' });
+  await page.getByLabel('Вес сырья, кг').fill('1');
+  await page.getByRole('button', { name: 'Проверить данные' }).click();
+  let posted = false;
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && request.url().endsWith('/receipts'))
+      posted = true;
+  });
+  await page.evaluate(() => {
+    IDBObjectStore.prototype.put = function () {
+      throw new DOMException('quota', 'QuotaExceededError');
+    };
+  });
+  await page.getByRole('button', { name: 'Провести', exact: true }).click();
+  await expect(page.getByText(/Отправка остановлена/)).toBeVisible();
+  expect(posted).toBe(false);
 });

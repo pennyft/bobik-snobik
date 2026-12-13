@@ -8,7 +8,13 @@ import {
   Routes,
   useLocation,
 } from 'react-router';
-import { api, RequestError, type Role, type User } from './lib/api';
+import {
+  api,
+  bindAccount,
+  RequestError,
+  type Role,
+  type User,
+} from './lib/api';
 import {
   AppShell,
   defaultRole,
@@ -60,54 +66,12 @@ const Reports = lazy(() =>
   import('./features/reports').then((module) => ({ default: module.Reports })),
 );
 
-function ConnectionStatus() {
-  const [status, setStatus] = useState('Проверяем подключение…');
-  useEffect(() => {
-    let controller: AbortController | undefined;
-    async function check() {
-      if (document.visibilityState === 'hidden') return;
-      controller?.abort();
-      const current = new AbortController();
-      controller = current;
-      const timeout = setTimeout(() => current.abort('timeout'), 4000);
-      try {
-        const response = await fetch('/health/ready', {
-          cache: 'no-store',
-          signal: current.signal,
-        });
-        if (!current.signal.aborted)
-          setStatus(
-            response.ok ? 'Сервер доступен' : 'Сервер пока не готов к работе',
-          );
-      } catch {
-        if (controller === current)
-          setStatus('Нет подтверждённой связи с сервером');
-      } finally {
-        clearTimeout(timeout);
-      }
-    }
-    void check();
-    const timer = setInterval(() => void check(), 30000);
-    document.addEventListener('visibilitychange', check);
-    window.addEventListener('online', check);
-    window.addEventListener('offline', check);
-    return () => {
-      clearInterval(timer);
-      const previous = controller;
-      controller = undefined;
-      previous?.abort();
-      document.removeEventListener('visibilitychange', check);
-      window.removeEventListener('online', check);
-      window.removeEventListener('offline', check);
-    };
-  }, []);
-  return (
-    <p className="connection-status" role="status">
-      {status}
-    </p>
-  );
+function notifyTabs(userId?: string) {
+  if (typeof BroadcastChannel === 'undefined') return;
+  const channel = new BroadcastChannel('bobik-session');
+  channel.postMessage(userId ?? null);
+  channel.close();
 }
-
 const readAccount = () =>
   api<{ user: User }>('/auth/me').then((result) => result.user);
 const denied = (
@@ -132,7 +96,9 @@ function App() {
     /^\/admin\/corrections\?operationId=[a-f0-9-]{36}$/i.test(returnTo)
       ? returnTo
       : '/';
+  const epoch = useRef(0);
   async function accept(user: User) {
+    const generation = ++epoch.current;
     try {
       await verifyDraftAccess(
         user.id,
@@ -145,6 +111,8 @@ function App() {
     } catch {
       setDraftWarning(storageFailure);
     }
+    if (generation !== epoch.current) return;
+    bindAccount(user.id);
     accountRef.current = user;
     setAccount(user);
     setSessionChecked(true);
@@ -152,8 +120,12 @@ function App() {
   useEffect(() => {
     let active = true;
     if (!network) setSessionChecked(false);
+    let sequence = 0;
     function ended() {
       if (!active) return;
+      sequence++;
+      epoch.current++;
+      bindAccount();
       const previous = accountRef.current;
       accountRef.current = null;
       if (previous)
@@ -164,14 +136,17 @@ function App() {
       setSessionChecked(false);
     }
     async function refresh() {
+      const seq = ++sequence;
+      const started = epoch.current;
       try {
         const user = await readAccount();
-        if (active) {
+        if (active && sequence === seq && started === epoch.current) {
+          if (accountRef.current && accountRef.current.id !== user.id) ended();
           await accept(user);
           setCheckError('');
         }
       } catch (reason) {
-        if (!active) return;
+        if (!active || sequence !== seq || started !== epoch.current) return;
         if (reason instanceof RequestError && reason.status === 401) ended();
         else setAccount((previous) => previous ?? null);
         setCheckError(
@@ -181,10 +156,35 @@ function App() {
         );
       }
     }
+    function changed() {
+      ended();
+      void refresh();
+    }
+    function visible() {
+      if (!document.hidden && network) {
+        setSessionChecked(false);
+        void refresh();
+      }
+    }
+    const channel =
+      typeof BroadcastChannel === 'undefined'
+        ? undefined
+        : new BroadcastChannel('bobik-session');
+    channel?.addEventListener('message', (event) => {
+      if (event.data === accountRef.current?.id) {
+        void refresh();
+      } else changed();
+    });
+    window.addEventListener('account-changed', changed);
+    document.addEventListener('visibilitychange', visible);
     void refresh();
     window.addEventListener('session-ended', ended);
     return () => {
       active = false;
+      sequence++;
+      channel?.close();
+      document.removeEventListener('visibilitychange', visible);
+      window.removeEventListener('account-changed', changed);
       window.removeEventListener('session-ended', ended);
     };
   }, [network]);
@@ -276,6 +276,9 @@ function App() {
                 setDraftWarning(storageFailure),
               );
             }
+            epoch.current++;
+            bindAccount();
+            notifyTabs();
             accountRef.current = null;
             setAccount(null);
             setSessionChecked(false);
@@ -304,6 +307,7 @@ function App() {
           });
           setCheckError('');
           await accept(user);
+          notifyTabs(user.id);
         }}
       >
         <RequiredField label="Логин">
@@ -353,7 +357,11 @@ function App() {
               element={
                 <>
                   {login}
-                  <ConnectionStatus />
+                  <p className="connection-status" role="status">
+                    {network
+                      ? 'Сервер доступен'
+                      : 'Нет подтверждённой связи с сервером'}
+                  </p>
                 </>
               }
             />
@@ -550,7 +558,7 @@ function App() {
                           reason instanceof RequestError &&
                           reason.status === 401
                         )
-                          setAccount(null);
+                          window.dispatchEvent(new Event('session-ended'));
                         else throw reason;
                       }
                     }}

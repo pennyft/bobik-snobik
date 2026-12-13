@@ -217,6 +217,29 @@ async function applyMovements(
   changes: Change[],
 ) {
   const balances = [];
+  const ids = changes
+    .filter((change) => change.previous !== undefined)
+    .map((change) => change.batchId);
+  const rows = ids.length
+    ? await db.stockMovement.findMany({
+        where: { batchId: { in: ids } },
+        select: {
+          batchId: true,
+          id: true,
+          operationId: true,
+          effectiveDate: true,
+          createdAt: true,
+          delta: true,
+        },
+      })
+    : [];
+  const histories = new Map<string, typeof rows>();
+  for (const row of rows) {
+    const history = histories.get(row.batchId);
+    if (history) history.push(row);
+    else histories.set(row.batchId, [row]);
+  }
+  const movements: Prisma.StockMovementCreateManyInput[] = [];
   for (const change of changes) {
     const id = randomUUID();
     const next = {
@@ -226,20 +249,7 @@ async function applyMovements(
       createdAt: operation.createdAt.toISOString(),
       delta: change.delta,
     };
-    const history =
-      change.previous === undefined
-        ? []
-        : await db.stockMovement.findMany({
-            where: { batchId: change.batchId },
-            select: {
-              id: true,
-              operationId: true,
-              effectiveDate: true,
-              createdAt: true,
-              delta: true,
-            },
-          });
-    const existing = history.map((entry) => ({
+    const existing = (histories.get(change.batchId) ?? []).map((entry) => ({
       ...entry,
       effectiveDate: day(entry.effectiveDate),
       createdAt: entry.createdAt.toISOString(),
@@ -271,15 +281,13 @@ async function applyMovements(
         'История партии требует проверки',
       );
     }
-    await db.stockMovement.create({
-      data: {
-        id,
-        operationId: operation.id,
-        batchId: change.batchId,
-        delta: decimal(change.delta),
-        effectiveDate: operation.effectiveDate,
-        createdAt: operation.createdAt,
-      },
+    movements.push({
+      id,
+      operationId: operation.id,
+      batchId: change.batchId,
+      delta: decimal(change.delta),
+      effectiveDate: operation.effectiveDate,
+      createdAt: operation.createdAt,
     });
     if (change.previous === undefined) {
       await db.stockBalance.create({
@@ -301,6 +309,7 @@ async function applyMovements(
       quantity: formatGrams(quantity),
     });
   }
+  await db.stockMovement.createMany({ data: movements });
   return balances;
 }
 

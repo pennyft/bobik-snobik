@@ -83,10 +83,16 @@ export function PushSettings() {
         api<{ publicKey: string | null }>('/push/config'),
         deviceSubscription(),
       ])
-        .then(([config, subscription]) => {
+        .then(async ([config, subscription]) => {
+          if (!active) return;
+          const linked =
+            subscription &&
+            (await api<{ active: boolean }>('/push/status', 'POST', {
+              endpoint: subscription.endpoint,
+            }));
           if (active) {
             setKey(config.publicKey);
-            setEnabled(Boolean(subscription));
+            setEnabled(Boolean(linked?.active));
           }
         })
         .catch((reason) => {

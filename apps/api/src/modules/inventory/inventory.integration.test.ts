@@ -65,7 +65,21 @@ it('разрешает подписку только администратор�
     expect(
       (await subscribe(device, 'https://127.0.0.1/private')).statusCode,
     ).toBe(400);
+    const status = async (session: Session) =>
+      await push.inject({
+        method: 'POST',
+        url: '/push/status',
+        headers: {
+          cookie: session.cookie,
+          'x-csrf-token': session.csrf,
+          origin,
+        },
+        payload: { endpoint },
+      });
     expect((await subscribe(device)).statusCode).toBe(204);
+    expect((await status(device)).json().active).toBe(true);
+    expect((await status(admin)).json().active).toBe(false);
+    expect((await status(accountant)).statusCode).toBe(403);
     expect((await subscribe(admin)).statusCode).toBe(403);
     expect(
       (await db.pushSubscription.findUniqueOrThrow({ where: { endpoint } }))
@@ -310,6 +324,26 @@ it('собирает пять разделов, разделяет показа�
     ['7.003', '0.000'],
     ['993.097', '300.002'],
   ]);
+  for (const [index, type] of [
+    [3, 'write-offs'],
+    [4, 'balances'],
+  ] as const) {
+    const single = (
+      await route(
+        'GET',
+        '/reports/' + type + '?dateFrom=' + day(-29) + '&dateTo=' + day(-26),
+        accountant,
+      )
+    ).json();
+    expect(single.metrics).toEqual(report.sections[index].metrics);
+    expect(single.weight).toBeUndefined();
+    if (index === 3)
+      expect(
+        single.rows.some((row: { cells: string[] }) =>
+          row.cells.includes('Сторно'),
+        ),
+      ).toBe(true);
+  }
   expect(report.sections[1].weight).toBeUndefined();
   expect(report.sections[4].weight).toBeUndefined();
   expect(
@@ -496,6 +530,7 @@ it('выдаёт XLSX и PDF с одинаковым фильтром и рег�
   const { default: ExcelJS } = await import('exceljs');
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(new Uint8Array(spreadsheet.rawPayload).buffer);
+  expect(workbook.worksheets[0]?.getCell('H4').value).toBe('Списание');
   expect(workbook.worksheets[0]?.getCell('F4').value).toBe(reason);
   expect(workbook.worksheets[0]?.getCell('G4').value).toBe(12.125);
   const pdf = await route('GET', `${base}pdf`, accountant);
@@ -517,6 +552,27 @@ it('выдаёт XLSX и PDF с одинаковым фильтром и рег�
   );
 });
 
+it('сохраняет итоги получателя после переименования', async () => {
+  const raw = await receive('10');
+  const run = (
+    await posted(
+      await post('/production', producer, production(raw.batchId, '10', '5')),
+    )
+  ).balances[1]!.batchId;
+  await posted(
+    await post('/shipments', sales, ship({ batchId: run, weight: '1.000' })),
+  );
+  const name = 'Новый ' + tag;
+  await db.customer.update({ where: { id: customerId }, data: { name } });
+  await posted(
+    await post('/shipments', sales, ship({ batchId: run, weight: '1.001' })),
+  );
+  const result = (
+    await route('GET', '/reports/shipments?batchId=' + run, accountant)
+  ).json();
+  expect(result.groups).toEqual([{ name, weight: '2.001' }]);
+  expect(result.rows[0].cells).toContain('Отгрузка');
+});
 it('отгружает несколько партий атомарно, исключает дубли и повторное проведение', async () => {
   const a = await output('450.003');
   const b = await output('330.007');
@@ -957,6 +1013,24 @@ afterAll(async () => {
   await db.$disconnect();
 });
 
+it('не проводит документ при смене аккаунта вкладки', async () => {
+  const before = await db.operation.count();
+  const response = await app.inject({
+    method: 'POST',
+    url: '/api/v1/receipts',
+    payload: receipt('1'),
+    headers: {
+      origin,
+      cookie: producer.cookie,
+      'x-csrf-token': producer.csrf,
+      'x-bobik-account': adminId,
+      'idempotency-key': randomUUID(),
+    },
+  });
+  expect(response.statusCode).toBe(409);
+  expect(response.json().error.code).toBe('ACCOUNT_CHANGED');
+  expect(await db.operation.count()).toBe(before);
+});
 it('принимает сырьё с точностью до грамма и рассчитывает остаток из журнала', async () => {
   const row = await receive('300.001');
   expect(row.number).toMatch(/^С-\d{6,}$/);

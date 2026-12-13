@@ -139,7 +139,7 @@ function selection(type: DataType, q: SectionFilter, until: string) {
     ${common} WHERE ${dateFilter}`;
   if (type === 'shipments')
     return Prisma.sql`SELECT m.id::text AS id, m.effective_date::text AS date,b.number AS batch,
-    ${doc} AS document,o.kind::text AS action,u.display_name AS actor,coalesce(s.customer_snapshot,original.customer_snapshot) AS recipient,
+    ${doc} AS document,o.kind::text AS action,u.display_name AS actor,coalesce(s.customer_snapshot,original.customer_snapshot) AS recipient,coalesce(s.customer_id,original.customer_id) AS recipient_id,
     coalesce(item.product_snapshot,original_item.product_snapshot) AS name, -m.delta AS amount, m.created_at AS ordering
     ${common} LEFT JOIN shipments original ON original.operation_id=c.original_operation_id
     LEFT JOIN shipment_items item ON item.shipment_id=s.operation_id AND item.batch_id=b.id
@@ -300,8 +300,9 @@ async function readSection(
         ? Prisma.sql`stamp DESC,id`
         : Prisma.sql`date,ordering,id`;
   const split =
-    combined &&
-    (type === 'balances' || type === 'write-offs' || type === 'production');
+    type === 'production' ||
+    ((type === 'balances' || type === 'write-offs') &&
+      (combined || (!q.kind && !q.batchId)));
   const select =
     type === 'audit'
       ? Prisma.sql`SELECT a.*, l.created_at AS stamp FROM (${src}) a JOIN audit_logs l ON l.id::text=a.id`
@@ -332,15 +333,18 @@ async function readSection(
       : q.productTypeId
         ? ['Продукция']
         : ['Сырьё', 'Продукция'];
+  // Preserve standalone spreadsheet column positions.
   const keys =
-    combined && (type === 'shipments' || type === 'write-offs')
-      ? ['date', 'action', ...fields[type].slice(1)]
+    type === 'shipments' || type === 'write-offs'
+      ? combined
+        ? ['date', 'action', ...fields[type].slice(1)]
+        : [...fields[type], 'action']
       : fields[type];
   const groups =
     type === 'shipments'
       ? await tx.$queryRaw<
           { recipient: string; amount: Prisma.Decimal }[]
-        >`SELECT recipient,sum(amount) AS amount FROM (${src}) report GROUP BY recipient ORDER BY recipient`
+        >`SELECT (array_agg(recipient ORDER BY ordering DESC,id))[1] AS recipient,sum(amount) AS amount FROM (${src}) report GROUP BY recipient_id ORDER BY recipient,recipient_id`
       : [];
   const format = (v: Row[string] | undefined) =>
     Prisma.Decimal.isDecimal(v) ? v.toFixed(3) : String(v ?? '—');
@@ -368,7 +372,7 @@ async function readSection(
       name: row.recipient,
       weight: row.amount.toFixed(3),
     })),
-    ...(combined
+    ...(combined || split
       ? {
           metrics: split
             ? labels.map((name) => ({

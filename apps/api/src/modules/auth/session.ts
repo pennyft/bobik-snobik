@@ -102,6 +102,13 @@ export function createAuth(prisma: PrismaClient, config: AuthConfig) {
       !record.user.active
     )
       throw unauthorized();
+    const expected = request.headers['x-bobik-account'];
+    if (expected !== undefined && expected !== record.userId)
+      throw new ApiError(
+        409,
+        'ACCOUNT_CHANGED',
+        'Сотрудник изменился. Проверьте текущий сеанс.',
+      );
     if (options.mutation) {
       const csrf = request.headers['x-csrf-token'];
       if (

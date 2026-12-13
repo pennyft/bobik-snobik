@@ -17,14 +17,19 @@ export const message = (reason: unknown) =>
 export function RequiredField({
   label,
   children,
+  optional,
 }: {
+  optional?: boolean;
   label: ReactNode;
   children: ReactNode;
 }) {
   return (
-    <div className="required-field">
+    <div>
       <label>
-        {label}
+        <span>
+          {label}
+          {!optional && <span aria-hidden="true" className="required-mark" />}
+        </span>
         {children}
       </label>
     </div>
@@ -37,12 +42,14 @@ export function ActionForm({
   action,
   secondary,
   cancelTo,
+  extraAction,
 }: {
   children?: ReactNode;
   label: string;
   action: (data: FormData) => Promise<void>;
   secondary?: boolean;
   cancelTo?: string;
+  extraAction?: ReactNode;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -75,6 +82,7 @@ export function ActionForm({
           <button type="submit" className={secondary ? 'secondary' : undefined}>
             {busy ? 'Подождите…' : label}
           </button>
+          {extraAction}
           {cancelTo && (
             <Link className="button secondary" to={cancelTo}>
               Отмена
@@ -125,7 +133,10 @@ export function Password({
   const id = useId();
   return (
     <div className="password-field">
-      <label htmlFor={id}>{label}</label>
+      <label htmlFor={id}>
+        {label}
+        <span aria-hidden="true" className="required-mark" />
+      </label>
       <div className="password-input">
         <input
           id={id}

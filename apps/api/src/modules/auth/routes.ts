@@ -58,6 +58,15 @@ export function registerAuth(
       );
     }
     for (const [key] of limits) attempts.set(key, (attempts.get(key) ?? 0) + 1);
+    const windowEnd = resetAt;
+    return () => {
+      if (windowEnd !== resetAt) return;
+      for (const [key] of limits) {
+        const remaining = (attempts.get(key) ?? 1) - 1;
+        if (remaining) attempts.set(key, remaining);
+        else attempts.delete(key);
+      }
+    };
   }
   app.post(
     '/auth/login',
@@ -66,7 +75,7 @@ export function registerAuth(
       auth.origin(request);
       const { login, password } = loginBody.parse(request.body);
       const loginNormalized = normalize(login);
-      limit(request.ip, loginNormalized);
+      const release = limit(request.ip, loginNormalized);
       const user = await prisma.user.findUnique({ where: { loginNormalized } });
       const valid = await verifyPassword(password, user?.passwordHash);
       const failure = new ApiError(
@@ -117,6 +126,7 @@ export function registerAuth(
         await audit(prisma, request, 'LOGIN_FAILED', user.id, 'user', user.id);
         throw failure;
       }
+      release();
       auth.setCookie(reply, result.token);
       return { user: result.user, roles: result.user.roles };
     },

@@ -13,6 +13,7 @@ export type Draft = {
   userId: string;
   installationId: string;
   schemaVersion: 1;
+  revision?: string;
   mode: string;
   fields: DraftFields;
   createdAt: number;
@@ -55,7 +56,23 @@ export const readDraft = (userId: string, mode: string) =>
   db.drafts.get({ userId, mode });
 export const countDrafts = (userId: string) =>
   db.drafts.where({ userId }).count();
-export const clearDraft = (id: string) => db.drafts.delete(id);
+export class DraftConflict extends Error {
+  constructor() {
+    super(
+      'Черновик изменён в другой вкладке. Обновите страницу перед продолжением.',
+    );
+  }
+}
+function checkVersion(actual: Draft | undefined, expected: Draft | undefined) {
+  if (actual?.id !== expected?.id || actual?.revision !== expected?.revision)
+    throw new DraftConflict();
+}
+export async function clearDraft(expected: Draft) {
+  await db.transaction('rw', db.drafts, async () => {
+    checkVersion(await db.drafts.get(expected.id), expected);
+    await db.drafts.delete(expected.id);
+  });
+}
 
 export async function clearDrafts(userId: string) {
   await db.transaction('rw', db.drafts, db.choices, db.accounts, async () => {
@@ -73,39 +90,85 @@ export async function verifyDraftAccess(userId: string, signature: string) {
   });
 }
 
-export async function saveDraft(
+async function saveDraft(
+  expected: Draft | undefined,
   userId: string,
   mode: string,
   fields: DraftFields,
   state: Draft['state'],
   pending?: Pending,
 ) {
-  return db.transaction('rw', db.drafts, db.installations, async () => {
-    const previous = await readDraft(userId, mode);
-    let installation = await db.installations.get('local');
-    if (!installation) {
-      installation = { key: 'local', id: crypto.randomUUID() };
-      await db.installations.add(installation);
-    }
-    const now = Date.now();
-    const draft: Draft = {
-      id: previous?.id ?? crypto.randomUUID(),
-      userId,
-      mode,
-      schemaVersion: 1,
-      installationId: installation.id,
-      fields,
-      createdAt: previous?.createdAt ?? now,
-      updatedAt: now,
-      state,
-      idempotencyKey: pending?.key,
-      pending,
-    };
-    await db.drafts.put(draft);
-    return draft;
-  });
+  return db.transaction(
+    'rw',
+    db.drafts,
+    db.installations,
+    db.accounts,
+    async () => {
+      if (!(await db.accounts.get(userId))) throw new DraftConflict();
+      const previous = await readDraft(userId, mode);
+      checkVersion(previous, expected);
+      if (
+        previous?.pending &&
+        state !== 'conflict' &&
+        pending?.key !== previous.pending.key
+      )
+        throw new DraftConflict();
+      let installation = await db.installations.get('local');
+      if (!installation) {
+        installation = { key: 'local', id: crypto.randomUUID() };
+        await db.installations.add(installation);
+      }
+      const now = Date.now();
+      const draft: Draft = {
+        revision: crypto.randomUUID(),
+        id: previous?.id ?? crypto.randomUUID(),
+        userId,
+        mode,
+        schemaVersion: 1,
+        installationId: installation.id,
+        fields,
+        createdAt: previous?.createdAt ?? now,
+        updatedAt: now,
+        state,
+        idempotencyKey: pending?.key,
+        pending,
+      };
+      await db.drafts.put(draft);
+      return draft;
+    },
+  );
 }
 
+// Serialize autosaves from this form; IndexedDB checks the version shared across tabs.
+export class DraftWriter {
+  private tail: Promise<void> = Promise.resolve();
+  constructor(private current?: Draft) {}
+  save(
+    user: string,
+    mode: string,
+    fields: DraftFields,
+    state: Draft['state'],
+    pending?: Pending,
+  ) {
+    const task = this.tail.then(async () => {
+      this.current = await saveDraft(
+        this.current,
+        user,
+        mode,
+        fields,
+        state,
+        pending,
+      );
+    });
+    this.tail = task.catch(() => undefined);
+    return task;
+  }
+  async clear() {
+    await this.tail;
+    if (this.current) await clearDraft(this.current);
+    this.current = undefined;
+  }
+}
 export const readChoices = (userId: string, path: string) =>
   db.choices.get(JSON.stringify([userId, path]));
 export const saveChoices = (userId: string, path: string, options: Option[]) =>

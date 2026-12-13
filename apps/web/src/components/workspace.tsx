@@ -2,10 +2,11 @@ import { useState, type ReactNode } from 'react';
 import { Link, NavLink, useLocation } from 'react-router';
 import {
   ArrowLeft,
-  Boxes,
+  FileChartColumn,
+  ScrollText,
+  SquareMinus,
   ChevronDown,
   ChevronRight,
-  ClipboardList,
   Factory,
   History,
   House,
@@ -69,7 +70,7 @@ const shipments: Destination = {
 const writeOffs: Destination = {
   to: '/write-offs',
   label: 'Списания',
-  icon: ClipboardList,
+  icon: SquareMinus,
 };
 const corrections: Destination = {
   to: '/admin/corrections',
@@ -79,7 +80,7 @@ const corrections: Destination = {
 const audit: Destination = {
   to: '/audit',
   label: 'Аудит',
-  icon: ClipboardList,
+  icon: ScrollText,
 };
 const employees: Destination = {
   to: '/admin/users',
@@ -160,7 +161,7 @@ export function AppShell({
     ...(access.admin ? [corrections, employees] : []),
     ...(directoryPath ? [directory] : []),
     ...(access.audit
-      ? [{ to: '/reports', label: 'Отчёты', icon: ClipboardList }, audit]
+      ? [{ to: '/reports', label: 'Отчёты', icon: FileChartColumn }, audit]
       : []),
   ];
   const mobile = [
@@ -343,13 +344,11 @@ export function DataTable<T>({
   );
 }
 
-export function NavigationTile({ to, label, icon: Icon = Boxes }: Destination) {
+export function NavigationTile({ to, label, icon: Icon }: Destination) {
   return (
     <Link className="navigation-tile" to={to}>
-      <span className="tile-icon">
-        <Icon size={22} strokeWidth={1.7} aria-hidden="true" />
-      </span>
-      <strong>{label}</strong>
+      <Icon size={19} strokeWidth={1.8} aria-hidden="true" />
+      <span>{label}</span>
       <ChevronRight className="tile-arrow" size={17} aria-hidden="true" />
     </Link>
   );

@@ -33,6 +33,22 @@ export function registerPush(
     return { publicKey: vapid?.publicKey ?? null };
   });
   app.post(
+    '/push/status',
+    contract({ body: device, response: z.object({ active: z.boolean() }) }),
+    async (request) => {
+      const { userId } = await auth.session(request, {
+        role: 'A',
+        mutation: true,
+      });
+      const { endpoint } = device.parse(request.body);
+      const found = await db.pushSubscription.findFirst({
+        where: { endpoint, userId, active: true },
+        select: { id: true },
+      });
+      return { active: Boolean(found) };
+    },
+  );
+  app.post(
     '/push/subscriptions',
     contract({ body: subscription, status: 204 }),
     async (request, reply) => {

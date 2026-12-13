@@ -8,7 +8,7 @@ import {
   type ContextType,
 } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router';
-import { Check, Plus } from 'lucide-react';
+import { Check, Plus, Search } from 'lucide-react';
 import { DataTable, SectionHeading } from '../components/workspace';
 import {
   normalizeWeightInput,
@@ -16,18 +16,18 @@ import {
   weightSchema,
 } from '@bobik/shared/weight';
 import { api, RequestError, type Entry } from '../lib/api';
-import { ListControls, useList } from './access/admin';
+import { ListControls, useList, type FirstPage } from './access/admin';
 import { ActionForm, field, message, RequiredField } from './access/forms';
 import {
   DraftAccess,
   DraftInput,
-  clearDraft,
+  DraftConflict,
+  DraftWriter,
   draftLifetime,
   formFields,
   readChoices,
   readDraft,
   saveChoices,
-  saveDraft,
   storageFailure,
   type Draft,
   type DraftFields,
@@ -186,7 +186,7 @@ export function Batches({
           )
         }
       />
-      <div className="list-filters">
+      <div className="batch-filters">
         <label>
           Статус
           <select
@@ -204,8 +204,8 @@ export function Batches({
             ))}
           </select>
         </label>
+        <BatchList key={`${kind}:${status}`} kind={kind} status={status} />
       </div>
-      <BatchList key={`${kind}:${status}`} kind={kind} status={status} />
     </>
   );
 }
@@ -516,6 +516,7 @@ export function Picker<T extends { id: string }>({
   initial,
   eligible,
   optional = false,
+  shared,
 }: {
   path: string;
   label: string;
@@ -524,12 +525,13 @@ export function Picker<T extends { id: string }>({
   initial?: T;
   eligible?: (item: T) => boolean;
   optional?: boolean;
+  shared?: FirstPage<T>;
 }) {
   const access = useContext(DraftAccess);
   const fields = new URLSearchParams(useContext(DraftInput));
   const userId = access?.userId;
   const online = access?.online ?? true;
-  const list = useList<T>(path, online);
+  const list = useList<T>(path, online, shared);
   const [selected, setSelected] = useState<Option | undefined>(() => {
     const id = fields.get(name);
     return id
@@ -578,7 +580,7 @@ export function Picker<T extends { id: string }>({
       : choices;
   return (
     <div className="stock-picker">
-      <RequiredField label={label}>
+      <RequiredField label={label} optional={optional}>
         <select
           name={name}
           value={chosen?.id ?? ''}
@@ -600,7 +602,10 @@ export function Picker<T extends { id: string }>({
       <input type="hidden" name={`${name}Label`} value={chosen?.title ?? ''} />
       {online && (
         <details>
-          <summary>Найти в списке: {label.toLowerCase()}</summary>
+          <summary>
+            <Search size={15} aria-hidden="true" />
+            Поиск<span className="sr-only">: {label.toLowerCase()}</span>
+          </summary>
           <ListControls list={list} />
         </details>
       )}
@@ -668,6 +673,7 @@ export function PostingForm({
   const [draft, setDraft] = useState<Draft>();
   const [ready, setReady] = useState(false);
   const [draftStatus, setDraftStatus] = useState('');
+  const writer = useRef(new DraftWriter());
   const fields = useRef<DraftFields>([]);
   const formContainer = useRef<HTMLElement>(null);
   const [editingKey, setEditingKey] = useState(0);
@@ -689,6 +695,7 @@ export function PostingForm({
     void readDraft(userId, mode)
       .then((value) => {
         if (!active || !value) return;
+        writer.current = new DraftWriter(value);
         fields.current = value.fields;
         setDraft(value);
         if (value.pending) setIntent({ ...value.pending, mode });
@@ -713,10 +720,10 @@ export function PostingForm({
     state: Draft['state'] = 'draft',
     pending?: Intent,
   ) {
-    if (!userId) return;
+    if (!userId) return true;
     if (form) fields.current = formFields(form);
     try {
-      await saveDraft(
+      await writer.current.save(
         userId,
         mode,
         fields.current,
@@ -730,8 +737,12 @@ export function PostingForm({
             ? 'Проверяем статус операции'
             : 'Черновик на устройстве',
       );
-    } catch {
-      setDraftStatus(storageFailure);
+      return true;
+    } catch (reason) {
+      setDraftStatus(
+        reason instanceof DraftConflict ? reason.message : storageFailure,
+      );
+      return false;
     }
   }
   if (intent && intent.mode !== mode)
@@ -745,9 +756,14 @@ export function PostingForm({
     posting.current = true;
     setBusy(true);
     setError('');
-    setIntent({ ...intent, uncertain: true });
-    await store(undefined, 'pending', intent);
     try {
+      if (!(await store(undefined, 'pending', intent))) {
+        setError(
+          'Отправка остановлена. Не удалось безопасно сохранить ключ операции.',
+        );
+        return;
+      }
+      setIntent({ ...intent, uncertain: true });
       let result: Posted | undefined;
       if (intent.uncertain) {
         try {
@@ -757,13 +773,18 @@ export function PostingForm({
             throw reason;
         }
       }
-      result ??= await api<Posted>(`/${mode}`, 'POST', intent.body, intent.key);
+      result ??= await api<Posted>(
+        `/${mode}`,
+        'POST',
+        intent.body,
+        intent.key,
+        account?.userId,
+      );
       setPosted(result);
       setIntent();
       if (userId) {
         try {
-          const saved = await readDraft(userId, mode);
-          if (saved) await clearDraft(saved.id);
+          await writer.current.clear();
           setDraft(undefined);
           fields.current = [];
           setDraftStatus('');
@@ -775,7 +796,9 @@ export function PostingForm({
       if (
         reason instanceof RequestError &&
         [400, 404, 409].includes(reason.status) &&
-        reason.code !== 'OPERATION_PENDING'
+        !['OPERATION_PENDING', 'AMBIGUOUS_KEY', 'ACCOUNT_CHANGED'].includes(
+          reason.code ?? '',
+        )
       ) {
         setIntent();
         await store(undefined, 'conflict');
@@ -850,6 +873,22 @@ export function PostingForm({
               <ActionForm
                 label="Проверить данные"
                 cancelTo={journalUrl[mode]}
+                extraAction={
+                  userId && (
+                    <button
+                      type="button"
+                      className="secondary"
+                      onClick={() =>
+                        void store(
+                          formContainer.current?.querySelector('form') ??
+                            undefined,
+                        )
+                      }
+                    >
+                      Сохранить черновик
+                    </button>
+                  )
+                }
                 action={async (values) => {
                   const { body, summary } = await prepare(values);
                   if (!online) {
@@ -866,19 +905,6 @@ export function PostingForm({
               </ActionForm>
             </DraftInput.Provider>
           </DraftAccess.Provider>
-          {userId && (
-            <button
-              type="button"
-              className="secondary"
-              onClick={() =>
-                void store(
-                  formContainer.current?.querySelector('form') ?? undefined,
-                )
-              }
-            >
-              Сохранить черновик
-            </button>
-          )}
         </section>
       )}
       {draftStatus && (
@@ -896,7 +922,8 @@ export function PostingForm({
               type="button"
               className="secondary"
               onClick={() => {
-                void clearDraft(draft.id)
+                void writer.current
+                  .clear()
                   .then(() => {
                     setDraft(undefined);
                     setDraftStatus('');

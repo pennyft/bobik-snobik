@@ -19,7 +19,16 @@ export const directories = {
 };
 type Directory = keyof typeof directories;
 
-export function useList<T>(path: string, enabled = true) {
+export type FirstPage<T> = {
+  result: Page<T> | undefined;
+  error: string;
+  reload: () => void;
+};
+export function useList<T>(
+  path: string,
+  enabled = true,
+  shared?: FirstPage<T>,
+) {
   const [view, setView] = useState<{
     path: string;
     page: number;
@@ -31,6 +40,8 @@ export function useList<T>(path: string, enabled = true) {
     view?.path === path
       ? view.search
       : (new URLSearchParams(queryString).get('search') ?? '');
+  const first = page === 1 && !search ? shared : undefined;
+  const useFirst = Boolean(first);
   const [revision, setRevision] = useState(0);
   const [result, setResult] = useState<Page<T>>();
   const [error, setError] = useState('');
@@ -38,29 +49,33 @@ export function useList<T>(path: string, enabled = true) {
     let ignore = false;
     setResult(undefined);
     setError('');
-    if (!enabled) return;
+    if (!enabled || useFirst) return;
     const query = new URLSearchParams(queryString);
     query.set('page', String(page));
     query.set('search', search);
-    void api<Page<T>>(`${endpoint}?${query}`)
-      .then((value) => {
-        if (!ignore) setResult(value);
-      })
-      .catch((reason) => {
-        if (!ignore) setError(message(reason));
-      });
+    const load = () =>
+      void api<Page<T>>(`${endpoint}?${query}`)
+        .then((value) => {
+          if (!ignore) setResult(value);
+        })
+        .catch((reason) => {
+          if (!ignore) setError(message(reason));
+        });
+    const timer = search ? setTimeout(load, 220) : undefined;
+    if (!search) load();
     return () => {
+      clearTimeout(timer);
       ignore = true;
     };
-  }, [endpoint, queryString, path, page, search, revision, enabled]);
+  }, [endpoint, queryString, path, page, search, revision, enabled, useFirst]);
   return {
-    result,
-    error,
+    result: first ? first.result : result,
+    error: first ? first.error : error,
     page,
     setPage: (next: number) => setView({ path, page: next, search }),
     search,
     setSearch: (next: string) => setView({ path, page: 1, search: next }),
-    reload: () => setRevision((value) => value + 1),
+    reload: first?.reload ?? (() => setRevision((value) => value + 1)),
   };
 }
 
