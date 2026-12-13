@@ -557,6 +557,32 @@ fieldset {
   grid-column: 1 / -1;
   justify-self: start;
 }
+.report-sections {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: 10px 0 0;
+  border: 0;
+}
+.report-sections > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 20px;
+  margin-block-start: 8px;
+}
+.report-sections label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+}
+.report-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
 .report-actions {
   display: flex;
   flex-wrap: wrap;

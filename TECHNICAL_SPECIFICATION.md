@@ -35,7 +35,7 @@ Inter с кириллицей, локально размещённые шриф�
 | /product-batches | готовая продукция, поиск, остаток, история в рамках прав |
 | /shipments | список, новая отгрузка с несколькими строками, получатель, подтверждение |
 | /write-offs | тип партии, вес, причина, подтверждение |
-| /reports | тип отчёта, период/дата, фильтры, таблица, XLSX/PDF |
+| /reports | конструктор с выбором разделов и периода, фильтры, предпросмотр, XLSX/PDF, отдельные отчёты |
 | /audit | фильтры сотрудника, даты, действия, детали в пределах прав |
 | /admin/users | создание, роли, блокировка, сброс пароля |
 | /admin/directories | виды сырья/продукции, поставщики, получатели |
@@ -240,6 +240,8 @@ JSON UTF-8; same-origin cookies. Списки: page (>=1), pageSize (default 25,
 | POST /admin/operations | A; kind + validated payload for backdated posting, audit |
 | GET /reports/:type | B/A; balances, batch-movement, shipments, write-offs, audit |
 | GET /reports/:type/export | B/A; format=xlsx/pdf and same filters |
+| GET /reports/combined | B/A; `sections` через запятую, обязательные `dateFrom` и `dateTo`, необязательные `productTypeId`, `batchId`, `supplierId`, `customerId` |
+| GET /reports/combined/export | B/A; те же условия и `format=xlsx\|pdf` |
 | GET /audit | B/A; actor,action,date filters |
 | GET /operations/by-key/:key | U; own committed operation only |
 | GET /push/public-key | U; VAPID public key |
@@ -249,6 +251,14 @@ JSON UTF-8; same-origin cookies. Списки: page (>=1), pageSize (default 25,
 | GET /health/ready | internal; DB check, no sensitive details |
 
 All accounting POSTs require Idempotency-Key UUID. Success 201 with operationId, number, affected balances; replay same response. Store committed operation keys durably; do not expire while replay could duplicate accounting records. Admin backdate endpoint explicitly validates kind-specific schema. Swagger restricted in production. Generate OpenAPI from validated schemas and test contract. Export limits: initial 10,000 rows, one concurrent export per user and two globally; larger requests return clear limit error; measure and adjust. PDF embed Cyrillic font; Excel text cells for user strings, no formula injection. Use consistent DB snapshot for report totals and rows.
+
+### Сводный отчёт
+
+Доступные разделы в порядке документа — `receipts` (приёмка сырья), `production` (производство), `shipments` (отгрузки), `write-offs` (списания), `balances` (складские остатки). Даты периода включительны. Остатки выводятся по сумме всех движений на конец `dateTo` по Минску, в том числе движений до начала периода. Сторно отражается в хозяйственную дату сторно.
+
+Фильтр поставщика действует в приёмке, фильтр получателя — в отгрузках. Фильтр вида продукции действует в производстве, отгрузках, списаниях и остатках. В производстве фильтр партии или продукции выбирает выпуск целиком с его входами и выходами. В остальных разделах фильтр партии ограничивает отдельные строки.
+
+В предпросмотре до 25 строк на раздел с итогами по всему набору. Разделы одного запроса читаются из общего снимка PostgreSQL. Лимит выгрузки — 10 000 строк на весь документ. В Excel первый лист «Сводка», далее по листу на раздел. PDF содержит последовательные разделы с итогами. Расход сырья и выпуск продукции считаются отдельно. Списания и остатки имеют отдельные итоги сырья и продукции. Единого итога веса по документу нет. Формирование и экспорт не меняют складские документы и остатки, экспорт фиксируется в аудите.
 
 ## 10. Security
 Login normalized case-insensitively; no public registration. Argon2id parameters at least 19 MiB, 2 iterations, parallelism 1, benchmark; rate-limit login per account and IP, cap concurrent hashing. Password 12–128 characters, temporary password generated cryptographically, forced change. Initial admin created via one-time CLI, no default credentials. Session random ≥32 bytes, store hash, Secure HttpOnly SameSite=Lax cookie, path /, no Domain, rotate on login/password change. Proposed session policy idle 12h, absolute 7d; enforce server-side, cleanup expired sessions. CSRF token bound to session + Origin checks on mutations; login origin check; no cross-origin API by default. HTTPS only in production, HSTS after verification, CSP, frame denial, nosniff. Trust proxy only from configured Caddy network. Validate input size (default 256 KiB), lengths, enums, identifiers. Parameterized SQL only. No secrets in frontend, Git, logs or error responses. Redact cookies/passwords/tokens/push keys. Audit login outcomes, account changes, operations, corrections, exports; retain according to agreed policy, no automatic deletion of accounting history. OS/DB administrators remain technically capable of tampering; do not claim cryptographic immutability. Backups encrypted and access controlled.

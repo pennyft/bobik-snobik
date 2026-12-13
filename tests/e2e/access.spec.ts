@@ -377,10 +377,22 @@ test('показывает кабинеты по ролям и сохраняе�
       if (role === 'B') {
         await section(target, 'Отчёты');
         await target
+          .getByRole('button', { name: 'Выбрать все разделы' })
+          .click();
+        await expect(
+          target.getByRole('checkbox', { checked: true }),
+        ).toHaveCount(5);
+        await target
           .getByRole('button', { name: 'Сформировать отчёт' })
           .click();
         await expect(
           target.getByRole('table', { name: 'Остатки на дату' }),
+        ).toBeVisible();
+        await expect(
+          target.getByRole('table', { name: 'Производство' }),
+        ).toBeVisible();
+        await expect(
+          target.getByRole('table', { name: 'Приёмка сырья' }),
         ).toBeVisible();
         for (const [label, extension] of [
           ['Скачать Excel', '.xlsx'],

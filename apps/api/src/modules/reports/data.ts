@@ -3,6 +3,14 @@ import { z } from 'zod';
 import { ApiError } from '../../lib/http.js';
 import { businessDay } from '../inventory/service.js';
 
+export const combinedSections = [
+  'receipts',
+  'production',
+  'shipments',
+  'write-offs',
+  'balances',
+] as const;
+const sectionType = z.enum(combinedSections);
 export const reportType = z.enum([
   'balances',
   'batch-movement',
@@ -25,17 +33,49 @@ export const reportQuery = z
   .refine((q) => !q.dateFrom || !q.dateTo || q.dateFrom <= q.dateTo);
 export type Filter = z.infer<typeof reportQuery>;
 type Type = z.infer<typeof reportType>;
+type Section = z.infer<typeof sectionType>;
+type DataType = Type | Section;
+export const combinedQuery = z
+  .strictObject({
+    sections: z
+      .string()
+      .max(60)
+      .refine((value) => {
+        const sections = value.split(',');
+        return (
+          new Set(sections).size === sections.length &&
+          sections.every((section) => sectionType.safeParse(section).success)
+        );
+      }, 'Выберите один или несколько разделов'),
+    dateFrom: z.iso.date(),
+    dateTo: z.iso.date(),
+    productTypeId: z.uuid().optional(),
+    batchId: z.uuid().optional(),
+    supplierId: z.uuid().optional(),
+    customerId: z.uuid().optional(),
+  })
+  .refine(
+    (q) => q.dateFrom <= q.dateTo,
+    'Дата окончания должна быть не раньше даты начала',
+  );
+type CombinedFilter = z.infer<typeof combinedQuery>;
+type SectionFilter = Filter &
+  Pick<CombinedFilter, 'productTypeId' | 'supplierId'>;
+const exportLimit = 10000;
 const kindName = Prisma.sql`CASE b.kind WHEN 'RAW' THEN 'Сырьё' ELSE 'Продукция' END`;
 const doc = Prisma.sql`coalesce(r.batch_snapshot, p.number, s.number, w.number, c.number)`;
 const joins = Prisma.sql`LEFT JOIN receipts r ON r.operation_id=o.id LEFT JOIN production_runs p ON p.operation_id=o.id
  LEFT JOIN shipments s ON s.operation_id=o.id LEFT JOIN write_offs w ON w.operation_id=o.id
  LEFT JOIN corrections c ON c.operation_id=o.id`;
-function selection(type: Type, q: Filter, until: string) {
+function selection(type: DataType, q: SectionFilter, until: string) {
   const batch = q.batchId
     ? Prisma.sql`AND b.id=${q.batchId}::uuid`
     : Prisma.empty;
   const kind = q.kind
     ? Prisma.sql`AND b.kind=${q.kind}::"BatchKind"`
+    : Prisma.empty;
+  const product = q.productTypeId
+    ? Prisma.sql`AND b.product_type_id=${q.productTypeId}::uuid`
     : Prisma.empty;
   const from = q.dateFrom
     ? Prisma.sql`AND m.effective_date >= ${q.dateFrom}::date`
@@ -46,7 +86,7 @@ function selection(type: Type, q: Filter, until: string) {
     sum(m.delta) AS amount FROM stock_movements m JOIN batches b ON b.id=m.batch_id
     LEFT JOIN receipts r ON r.batch_id=b.id LEFT JOIN production_outputs p ON p.batch_id=b.id
     LEFT JOIN material_types mt ON mt.id=b.material_type_id LEFT JOIN product_types pt ON pt.id=b.product_type_id
-    WHERE m.effective_date <= ${until}::date ${batch} ${kind} GROUP BY b.id,r.material_snapshot,p.product_snapshot,mt.name,pt.name`;
+    WHERE m.effective_date <= ${until}::date ${batch} ${kind} ${product} GROUP BY b.id,r.material_snapshot,p.product_snapshot,mt.name,pt.name`;
   if (type === 'audit')
     return Prisma.sql`SELECT a.id::text AS id,
     to_char(a.created_at AT TIME ZONE 'Europe/Minsk','DD.MM.YYYY HH24:MI:SS') AS date,
@@ -59,6 +99,39 @@ function selection(type: Type, q: Filter, until: string) {
   const common = Prisma.sql`FROM stock_movements m JOIN operations o ON o.id=m.operation_id JOIN users u ON u.id=o.actor_id
     JOIN batches b ON b.id=m.batch_id ${joins}`;
   const dateFilter = Prisma.sql`m.effective_date <= ${until}::date ${from} ${batch} ${kind}`;
+  const range = Prisma.sql`m.effective_date <= ${until}::date ${from}`;
+  if (type === 'receipts')
+    return Prisma.sql`SELECT m.id::text AS id, m.effective_date::text AS date, b.number AS batch,
+    coalesce(r.material_snapshot, original.material_snapshot) AS name,
+    coalesce(r.supplier_snapshot, original.supplier_snapshot) AS supplier,
+    ${doc} AS document,o.kind::text AS action,u.display_name AS actor,m.delta AS amount,m.created_at AS ordering
+    ${common} LEFT JOIN receipts original ON original.operation_id=c.original_operation_id
+    WHERE (r.operation_id IS NOT NULL OR original.operation_id IS NOT NULL) AND ${dateFilter}
+    ${q.supplierId ? Prisma.sql`AND coalesce(r.supplier_id,original.supplier_id)=${q.supplierId}::uuid` : Prisma.empty}`;
+  if (type === 'production')
+    return Prisma.sql`SELECT m.id::text AS id, m.effective_date::text AS date, b.number AS batch,
+    coalesce(raw.material_snapshot, output.product_snapshot) AS name,
+    CASE b.kind WHEN 'RAW' THEN 'Расход сырья' ELSE 'Выпуск продукции' END AS category,
+    ${doc} AS document,o.kind::text AS action,u.display_name AS actor,
+    CASE b.kind WHEN 'RAW' THEN -m.delta ELSE m.delta END AS amount,m.created_at AS ordering
+    ${common} LEFT JOIN production_runs original ON original.operation_id=c.original_operation_id
+    LEFT JOIN receipts raw ON raw.batch_id=b.id
+    LEFT JOIN production_outputs output ON output.batch_id=b.id
+    WHERE (p.operation_id IS NOT NULL OR original.operation_id IS NOT NULL) AND ${range}
+    ${
+      q.batchId
+        ? Prisma.sql`AND EXISTS (SELECT 1 FROM stock_movements related
+      WHERE related.operation_id=m.operation_id AND related.batch_id=${q.batchId}::uuid)`
+        : Prisma.empty
+    }
+    ${
+      q.productTypeId
+        ? Prisma.sql`AND EXISTS (SELECT 1 FROM production_outputs related
+      JOIN batches produced ON produced.id=related.batch_id
+      WHERE related.run_id=coalesce(p.operation_id,original.operation_id)
+      AND produced.product_type_id=${q.productTypeId}::uuid)`
+        : Prisma.empty
+    }`;
   if (type === 'batch-movement')
     return Prisma.sql`SELECT m.id::text AS id, m.effective_date::text AS date,
     b.number AS batch, ${doc} AS document, o.kind::text AS action, u.display_name AS actor,
@@ -66,17 +139,17 @@ function selection(type: Type, q: Filter, until: string) {
     ${common} WHERE ${dateFilter}`;
   if (type === 'shipments')
     return Prisma.sql`SELECT m.id::text AS id, m.effective_date::text AS date,b.number AS batch,
-    ${doc} AS document,u.display_name AS actor,coalesce(s.customer_snapshot,original.customer_snapshot) AS recipient,
+    ${doc} AS document,o.kind::text AS action,u.display_name AS actor,coalesce(s.customer_snapshot,original.customer_snapshot) AS recipient,
     coalesce(item.product_snapshot,original_item.product_snapshot) AS name, -m.delta AS amount, m.created_at AS ordering
     ${common} LEFT JOIN shipments original ON original.operation_id=c.original_operation_id
     LEFT JOIN shipment_items item ON item.shipment_id=s.operation_id AND item.batch_id=b.id
     LEFT JOIN shipment_items original_item ON original_item.shipment_id=original.operation_id AND original_item.batch_id=b.id
-    WHERE (s.operation_id IS NOT NULL OR original.operation_id IS NOT NULL) AND ${dateFilter}
+    WHERE (s.operation_id IS NOT NULL OR original.operation_id IS NOT NULL) AND ${dateFilter} ${product}
     ${q.customerId ? Prisma.sql`AND coalesce(s.customer_id,original.customer_id)=${q.customerId}::uuid` : Prisma.empty}`;
   return Prisma.sql`SELECT m.id::text AS id,m.effective_date::text AS date,b.number AS batch,${kindName} AS category,
-    ${doc} AS document,u.display_name AS actor,coalesce(c.reason,w.reason) AS detail,-m.delta AS amount,m.created_at AS ordering
+    ${doc} AS document,o.kind::text AS action,u.display_name AS actor,coalesce(c.reason,w.reason) AS detail,-m.delta AS amount,m.created_at AS ordering
     ${common} LEFT JOIN write_offs original ON original.operation_id=c.original_operation_id
-    WHERE (w.operation_id IS NOT NULL OR original.operation_id IS NOT NULL) AND ${dateFilter}`;
+    WHERE (w.operation_id IS NOT NULL OR original.operation_id IS NOT NULL) AND ${dateFilter} ${product}`;
 }
 
 const titles: Record<string, string> = {
@@ -89,6 +162,7 @@ const titles: Record<string, string> = {
   actor: 'Сотрудник',
   detail: 'Детали',
   recipient: 'Получатель',
+  supplier: 'Поставщик',
   entity: 'Объект',
   amount: 'Вес, кг',
 };
@@ -99,7 +173,27 @@ const actions: Record<string, string> = {
   WRITE_OFF: 'Списание',
   CORRECTION: 'Сторно',
 };
-const fields: Record<Type, string[]> = {
+const fields: Record<DataType, string[]> = {
+  receipts: [
+    'date',
+    'document',
+    'action',
+    'batch',
+    'name',
+    'supplier',
+    'actor',
+    'amount',
+  ],
+  production: [
+    'date',
+    'document',
+    'action',
+    'category',
+    'batch',
+    'name',
+    'actor',
+    'amount',
+  ],
   balances: ['batch', 'category', 'name', 'amount'],
   'batch-movement': [
     'date',
@@ -130,7 +224,9 @@ const fields: Record<Type, string[]> = {
   ],
   audit: ['date', 'actor', 'action', 'entity', 'detail'],
 };
-export const reportTitles: Record<Type, string> = {
+const reportTitles: Record<DataType, string> = {
+  receipts: 'Приёмка сырья',
+  production: 'Производство',
   balances: 'Остатки на дату',
   'batch-movement': 'Движение партии',
   shipments: 'Отгрузки за период',
@@ -146,7 +242,56 @@ export async function loadReport(
 ) {
   if (type === 'batch-movement' && !q.batchId)
     throw new ApiError(400, 'BATCH_REQUIRED', 'Выберите партию');
-  const dateTo = q.dateTo ?? businessDay(new Date());
+  return db.$transaction(
+    (tx) =>
+      readSection(
+        tx,
+        type,
+        q,
+        q.dateTo ?? businessDay(new Date()),
+        exporting ? exportLimit : undefined,
+      ),
+    { isolationLevel: 'RepeatableRead', timeout: 15000 },
+  );
+}
+
+export function loadCombinedReport(
+  db: PrismaClient,
+  q: CombinedFilter,
+  exporting = false,
+) {
+  const selected = q.sections.split(',');
+  return db.$transaction(
+    async (tx) => {
+      const sections = [];
+      let remaining = exportLimit;
+      for (const type of combinedSections) {
+        if (!selected.includes(type)) continue;
+        const report = await readSection(
+          tx,
+          type,
+          { ...q, page: 1, pageSize: 25 },
+          q.dateTo,
+          exporting ? remaining : undefined,
+          true,
+        );
+        sections.push({ ...report, type });
+        remaining -= report.total;
+      }
+      return { dateFrom: q.dateFrom, dateTo: q.dateTo, sections };
+    },
+    { isolationLevel: 'RepeatableRead', timeout: 15000 },
+  );
+}
+
+async function readSection(
+  tx: Prisma.TransactionClient,
+  type: DataType,
+  q: SectionFilter,
+  dateTo: string,
+  limit?: number,
+  combined = false,
+) {
   const src = selection(type, q, dateTo);
   const order =
     type === 'balances'
@@ -154,61 +299,95 @@ export async function loadReport(
       : type === 'audit'
         ? Prisma.sql`stamp DESC,id`
         : Prisma.sql`date,ordering,id`;
-  return db.$transaction(
-    async (tx) => {
-      const select =
-        type === 'audit'
-          ? Prisma.sql`SELECT a.*, l.created_at AS stamp FROM (${src}) a JOIN audit_logs l ON l.id::text=a.id`
-          : src;
-      const [summary] = await tx.$queryRaw<
-        { total: number; amount: Prisma.Decimal | null }[]
-      >`SELECT count(*)::int AS total,
-      ${type === 'audit' ? Prisma.sql`NULL` : Prisma.sql`sum(amount)`} AS amount FROM (${src}) report`;
-      const total = summary?.total ?? 0;
-      if (exporting && total > 10000)
-        throw new ApiError(
-          400,
-          'EXPORT_LIMIT',
-          'Для экспорта выберите до 10 000 строк',
-        );
-      const rows = await tx.$queryRaw<
-        Row[]
-      >`SELECT * FROM (${select}) report ORDER BY ${order}
-      OFFSET ${exporting ? 0 : (q.page - 1) * q.pageSize} LIMIT ${exporting ? 10000 : q.pageSize}`;
-      const groups =
-        type === 'shipments'
-          ? await tx.$queryRaw<
-              { recipient: string; amount: Prisma.Decimal }[]
-            >`SELECT recipient,sum(amount) AS amount FROM (${src}) report GROUP BY recipient ORDER BY recipient`
-          : [];
-      const format = (v: Row[string] | undefined) =>
-        Prisma.Decimal.isDecimal(v) ? v.toFixed(3) : String(v ?? '—');
-      return {
-        title: reportTitles[type],
-        dateFrom: type === 'balances' ? undefined : q.dateFrom,
-        dateTo,
-        total,
-        page: q.page,
-        pageSize: q.pageSize,
-        columns: fields[type].map((key) => titles[key]!),
-        rows: rows.map((row) => ({
-          id: format(row.id),
-          cells: fields[type].map((key) =>
-            key === 'action'
-              ? (actions[format(row[key])] ?? format(row[key]))
-              : format(row[key]),
-          ),
-        })),
-        weight:
-          type === 'audit'
-            ? undefined
-            : (summary?.amount?.toFixed(3) ?? '0.000'),
-        groups: groups.map((row) => ({
-          name: row.recipient,
-          weight: row.amount.toFixed(3),
-        })),
-      };
-    },
-    { isolationLevel: 'RepeatableRead', timeout: 15000 },
-  );
+  const split =
+    combined &&
+    (type === 'balances' || type === 'write-offs' || type === 'production');
+  const select =
+    type === 'audit'
+      ? Prisma.sql`SELECT a.*, l.created_at AS stamp FROM (${src}) a JOIN audit_logs l ON l.id::text=a.id`
+      : src;
+  const [summary] = await tx.$queryRaw<
+    { total: number; amount: Prisma.Decimal | null }[]
+  >`SELECT count(*)::int AS total,
+      ${type === 'audit' || split ? Prisma.sql`NULL` : Prisma.sql`sum(amount)`} AS amount FROM (${src}) report`;
+  const total = summary?.total ?? 0;
+  if (limit !== undefined && total > limit)
+    throw new ApiError(
+      400,
+      'EXPORT_LIMIT',
+      'Для экспорта выберите до 10 000 строк',
+    );
+  const rows = await tx.$queryRaw<
+    Row[]
+  >`SELECT * FROM (${select}) report ORDER BY ${order}
+      OFFSET ${limit === undefined ? (q.page - 1) * q.pageSize : 0} LIMIT ${limit ?? q.pageSize}`;
+  const categories = split
+    ? await tx.$queryRaw<
+        { category: string; amount: Prisma.Decimal }[]
+      >`SELECT category,sum(amount) AS amount FROM (${src}) report GROUP BY category`
+    : [];
+  const labels =
+    type === 'production'
+      ? ['Расход сырья', 'Выпуск продукции']
+      : q.productTypeId
+        ? ['Продукция']
+        : ['Сырьё', 'Продукция'];
+  const keys =
+    combined && (type === 'shipments' || type === 'write-offs')
+      ? ['date', 'action', ...fields[type].slice(1)]
+      : fields[type];
+  const groups =
+    type === 'shipments'
+      ? await tx.$queryRaw<
+          { recipient: string; amount: Prisma.Decimal }[]
+        >`SELECT recipient,sum(amount) AS amount FROM (${src}) report GROUP BY recipient ORDER BY recipient`
+      : [];
+  const format = (v: Row[string] | undefined) =>
+    Prisma.Decimal.isDecimal(v) ? v.toFixed(3) : String(v ?? '—');
+  return {
+    title: reportTitles[type],
+    dateFrom: type === 'balances' ? undefined : q.dateFrom,
+    dateTo,
+    total,
+    page: q.page,
+    pageSize: q.pageSize,
+    columns: keys.map((key) => titles[key]!),
+    rows: rows.map((row) => ({
+      id: format(row.id),
+      cells: keys.map((key) =>
+        key === 'action'
+          ? (actions[format(row[key])] ?? format(row[key]))
+          : format(row[key]),
+      ),
+    })),
+    weight:
+      type === 'audit' || split
+        ? undefined
+        : (summary?.amount?.toFixed(3) ?? '0.000'),
+    groups: groups.map((row) => ({
+      name: row.recipient,
+      weight: row.amount.toFixed(3),
+    })),
+    ...(combined
+      ? {
+          metrics: split
+            ? labels.map((name) => ({
+                name,
+                weight:
+                  categories
+                    .find((row) => row.category === name)
+                    ?.amount.toFixed(3) ?? '0.000',
+              }))
+            : [
+                {
+                  name:
+                    type === 'receipts'
+                      ? 'Приёмка сырья'
+                      : 'Отгружено продукции',
+                  weight: summary?.amount?.toFixed(3) ?? '0.000',
+                },
+              ],
+        }
+      : {}),
+  };
 }

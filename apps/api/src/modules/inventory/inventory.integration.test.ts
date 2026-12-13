@@ -190,6 +190,230 @@ it('сверяет исторические остатки, отгрузки, с
     expect((await route('GET', path, producer)).statusCode).toBe(403);
 });
 
+it('собирает пять разделов, разделяет показатели в сводке и экспортирует те же строки', async () => {
+  const backdate = (kind: string, payload: object, offset: number) =>
+    post('/admin/operations', admin, {
+      kind,
+      payload: { ...payload, effectiveDate: day(offset) },
+    }).then(posted);
+  const raw = (await backdate('RECEIPT', receipt('3000.123'), -30))
+    .balances[0]!;
+  const finished = (
+    await backdate(
+      'PRODUCTION',
+      production(raw.batchId, '2000.023', '500.004'),
+      -29,
+    )
+  ).balances[1]!;
+  await backdate(
+    'SHIPMENT',
+    ship({ batchId: finished.batchId, weight: '200.002' }),
+    -28,
+  );
+  await backdate('WRITE_OFF', writeOff(raw.batchId, '7.003'), -27);
+  const written = await backdate(
+    'WRITE_OFF',
+    writeOff(finished.batchId, '5.001'),
+    -27,
+  );
+  await posted(
+    await post('/corrections', admin, {
+      originalOperationId: written.operationId,
+      effectiveDate: day(-26),
+      reason: 'Контрольное взвешивание',
+    }),
+  );
+  await backdate('WRITE_OFF', writeOff(finished.batchId, '1.002'), -25);
+  const before = await stock(finished.batchId);
+  expect(before).toBe('299.000');
+  const base = `dateFrom=${day(-29)}&dateTo=${day(-26)}&sections=receipts,production,shipments,write-offs,balances`;
+  const response = await route('GET', `/reports/combined?${base}`, accountant);
+  expect(response.statusCode, response.body).toBe(200);
+  const report = response.json();
+  expect(
+    report.sections.map((section: { total: number }) => section.total),
+  ).toEqual([0, 2, 1, 3, 2]);
+  expect(
+    report.sections.map((section: { metrics: { weight: string }[] }) =>
+      section.metrics.map((metric) => metric.weight),
+    ),
+  ).toEqual([
+    ['0.000'],
+    ['2000.023', '500.004'],
+    ['200.002'],
+    ['7.003', '0.000'],
+    ['993.097', '300.002'],
+  ]);
+  expect(report.sections[1].weight).toBeUndefined();
+  expect(report.sections[4].weight).toBeUndefined();
+  expect(
+    report.sections[3].rows.some((row: { cells: string[] }) =>
+      row.cells.includes('-5.001'),
+    ),
+  ).toBe(true);
+  expect(await stock(finished.batchId)).toBe(before);
+  const spreadsheet = await route(
+    'GET',
+    `/reports/combined/export?${base}&format=xlsx`,
+    accountant,
+  );
+  expect(spreadsheet.statusCode).toBe(200);
+  const { default: ExcelJS } = await import('exceljs');
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(new Uint8Array(spreadsheet.rawPayload).buffer);
+  expect(workbook.worksheets.map((sheet) => sheet.name)).toEqual([
+    'Сводка',
+    'Приёмка сырья',
+    'Производство',
+    'Отгрузки за период',
+    'Списания за период',
+    'Остатки на дату',
+  ]);
+  const productionSheet = workbook.getWorksheet('Производство');
+  expect([
+    productionSheet?.getCell('H4').value,
+    productionSheet?.getCell('H5').value,
+  ]).toEqual(expect.arrayContaining([2000.023, 500.004]));
+  const pdf = await route(
+    'GET',
+    `/reports/combined/export?${base}&format=pdf`,
+    admin,
+  );
+  expect(pdf.statusCode).toBe(200);
+  expect(pdf.rawPayload.subarray(0, 5).toString()).toBe('%PDF-');
+  expect(
+    pdf.rawPayload.toString('latin1').match(/\/Type \/Page\b/g),
+  ).toHaveLength(5);
+  expect(await stock(finished.batchId)).toBe(before);
+});
+
+it('проверяет фильтры отдельных разделов, пустые отчёты и права B/A', async () => {
+  const run = await output('125.011', day(-18));
+  const period = `dateFrom=${day(-18)}&dateTo=${day(-18)}`;
+  const preview = async (filters: string) => {
+    const response = await route(
+      'GET',
+      `/reports/combined?${period}&${filters}`,
+      admin,
+    );
+    expect(response.statusCode, response.body).toBe(200);
+    return response.json().sections[0];
+  };
+  const receipt = await preview(`sections=receipts&supplierId=${supplierId}`);
+  expect(receipt.metrics[0].weight).toBe('3000.000');
+  expect(
+    (await preview(`sections=receipts&supplierId=${randomUUID()}`)).total,
+  ).toBe(0);
+  expect(
+    (
+      await preview(
+        `sections=production&productTypeId=${productId}&batchId=${run.batchId}`,
+      )
+    ).total,
+  ).toBe(2);
+  expect(
+    (await preview(`sections=production&productTypeId=${randomUUID()}`)).total,
+  ).toBe(0);
+  await posted(
+    await post('/admin/operations', admin, {
+      kind: 'SHIPMENT',
+      payload: {
+        ...ship({ batchId: run.batchId, weight: '10.001' }),
+        effectiveDate: day(-18),
+      },
+    }),
+  );
+  expect(
+    (
+      await preview(
+        `sections=shipments&customerId=${customerId}&batchId=${run.batchId}`,
+      )
+    ).metrics[0].weight,
+  ).toBe('10.001');
+  expect(
+    (await preview(`sections=shipments&customerId=${randomUUID()}`)).total,
+  ).toBe(0);
+  for (const session of [producer, sales]) {
+    expect(
+      (
+        await route(
+          'GET',
+          `/reports/combined?${period}&sections=balances`,
+          session,
+        )
+      ).statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await route(
+          'GET',
+          `/reports/combined/export?${period}&sections=balances&format=pdf`,
+          session,
+        )
+      ).statusCode,
+    ).toBe(403);
+  }
+  for (const query of [
+    `${period}&sections=`,
+    `${period}&sections=balances,balances`,
+    `${period}&sections=audit`,
+    `dateFrom=${day(-17)}&dateTo=${day(-18)}&sections=balances`,
+  ])
+    expect(
+      (await route('GET', `/reports/combined?${query}`, accountant)).statusCode,
+    ).toBe(400);
+});
+
+it('учитывает сторно приёмки и производства в их разделах без смешения показателей', async () => {
+  const run = await output('105.015', day(-15));
+  await posted(
+    await post('/corrections', admin, {
+      originalOperationId: run.operationId,
+      effectiveDate: day(-14),
+      reason: 'Сторно выпуска',
+    }),
+  );
+  await posted(
+    await post('/corrections', admin, {
+      originalOperationId: run.receiptId,
+      effectiveDate: day(-13),
+      reason: 'Сторно приёмки',
+    }),
+  );
+  const period = `dateFrom=${day(-15)}&dateTo=${day(-13)}`;
+  const preview = await route(
+    'GET',
+    `/reports/combined?${period}&sections=production,receipts`,
+    accountant,
+  );
+  expect(preview.statusCode, preview.body).toBe(200);
+  const [receipt, production] = preview.json().sections;
+  expect(receipt.total).toBe(2);
+  expect(receipt.metrics[0].weight).toBe('0.000');
+  expect(production.total).toBe(4);
+  expect(
+    production.metrics.map((metric: { weight: string }) => metric.weight),
+  ).toEqual(['0.000', '0.000']);
+  expect(
+    production.rows.filter((row: { cells: string[] }) =>
+      row.cells.includes('Сторно'),
+    ),
+  ).toHaveLength(2);
+  const file = await route(
+    'GET',
+    `/reports/combined/export?${period}&sections=receipts&format=xlsx`,
+    accountant,
+  );
+  expect(file.statusCode).toBe(200);
+  const { default: ExcelJS } = await import('exceljs');
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(new Uint8Array(file.rawPayload).buffer);
+  expect(workbook.worksheets.map((sheet) => sheet.name)).toEqual([
+    'Сводка',
+    'Приёмка сырья',
+  ]);
+});
+
 it('выдаёт XLSX и PDF с одинаковым фильтром и регистрирует формирование файлов в аудите', async () => {
   const run = await output();
   const reason = '=HYPERLINK("https://example.invalid")';
