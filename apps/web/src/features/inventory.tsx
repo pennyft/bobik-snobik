@@ -10,7 +10,11 @@ import {
 import { Link, useParams, useSearchParams } from 'react-router';
 import { Check, Plus } from 'lucide-react';
 import { DataTable, SectionHeading } from '../components/workspace';
-import { normalizeWeightInput, weightSchema } from '@bobik/shared/weight';
+import {
+  normalizeWeightInput,
+  productionWeightError,
+  weightSchema,
+} from '@bobik/shared/weight';
 import { api, RequestError, type Entry } from '../lib/api';
 import { ListControls, useList } from './access/admin';
 import { ActionForm, field, message, RequiredField } from './access/forms';
@@ -985,6 +989,8 @@ export function PostStock({ mode }: { mode: 'receipts' | 'production' }) {
           };
         else {
           const output = weight(values, 'output');
+          const error = productionWeightError(first, output);
+          if (error) throw new Error(error);
           summary = `Расход: ${kg(first)} · ${field(values, 'batchLabel')}. Выпуск: ${kg(output)} · ${field(values, 'productLabel')}.`;
           body = {
             inputs: [{ batchId: field(values, 'batch'), weight: first }],

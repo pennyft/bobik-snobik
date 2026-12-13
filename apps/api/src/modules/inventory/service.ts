@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { Prisma, type PrismaClient } from '@prisma/client';
+import { productionWeightError } from '@bobik/shared/weight';
 import type { FastifyRequest } from 'fastify';
 import { ApiError, missing, unauthorized } from '../../lib/http.js';
 import { audit, type Auth } from '../auth/session.js';
@@ -371,6 +372,9 @@ async function prepareProduction(
     inputs: [input],
     outputs: [output],
   } = body;
+  const weightError = productionWeightError(input.weight, output.weight);
+  if (weightError)
+    throw new ApiError(400, 'PRODUCTION_WEIGHT_EXCEEDED', weightError);
   const source = await db.batch.findUnique({
     where: { id: input.batchId, kind: 'RAW' },
     include: { balance: true },

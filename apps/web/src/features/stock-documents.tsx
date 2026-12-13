@@ -1,6 +1,7 @@
 import { useContext, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { Plus } from 'lucide-react';
+import { productionWeightError } from '@bobik/shared/weight';
 import { DataTable, SectionHeading } from '../components/workspace';
 import { api, type Entry } from '../lib/api';
 import { ActionForm, field, RequiredField } from './access/forms';
@@ -279,21 +280,23 @@ function makeDocument(kind: Kind, values: FormData, effectiveDate?: string) {
       },
       summary: `${field(values, 'materialLabel')} · ${kg(weight(values, 'weight'))} · ${field(values, 'supplierLabel')}`,
     };
+  const consumed = weight(values, 'weight');
+  const produced = weight(values, 'output');
+  const error = productionWeightError(consumed, produced);
+  if (error) throw new Error(error);
   return {
     kind,
     payload: {
-      inputs: [
-        { batchId: field(values, 'batch'), weight: weight(values, 'weight') },
-      ],
+      inputs: [{ batchId: field(values, 'batch'), weight: consumed }],
       outputs: [
         {
           productTypeId: field(values, 'product'),
-          weight: weight(values, 'output'),
+          weight: produced,
         },
       ],
       effectiveDate,
     },
-    summary: `${field(values, 'batchLabel')} · расход ${kg(weight(values, 'weight'))} · выпуск ${kg(weight(values, 'output'))}`,
+    summary: `${field(values, 'batchLabel')} · расход ${kg(consumed)} · выпуск ${kg(produced)}`,
   };
 }
 

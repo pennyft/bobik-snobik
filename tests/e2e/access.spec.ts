@@ -136,6 +136,14 @@ test('принимает сырьё, проводит выпуск и восст
     .getByRole('combobox', { name: 'Вид продукции', exact: true })
     .selectOption({ label: 'Тестовая продукция' });
   await page.getByLabel('Расход сырья, кг').fill('2,002');
+  await page.getByLabel('Вес выпуска, кг').fill('2,003');
+  await page.getByRole('button', { name: 'Проверить данные' }).click();
+  await expect(page.getByRole('alert')).toContainText(
+    'Вес готовой продукции не может превышать вес израсходованного сырья',
+  );
+  await expect(
+    page.getByRole('button', { name: 'Провести', exact: true }),
+  ).toHaveCount(0);
   await page.getByLabel('Вес выпуска, кг').fill('0,125');
   let postedKey: string | undefined;
   await page.route('**/api/v1/production', async (route) => {

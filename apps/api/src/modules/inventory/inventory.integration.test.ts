@@ -144,6 +144,72 @@ async function output(weight = '500', effectiveDate?: string) {
   };
 }
 
+it('проверяет вес выпуска с точностью до грамма во всех способах проведения', async () => {
+  const raw = await receive('1.005');
+  const smaller = await posted(
+    await post(
+      '/production',
+      producer,
+      production(raw.batchId, '0.002', '0.001'),
+    ),
+  );
+  expect(await stock(smaller.balances[1]!.batchId)).toBe('0.001');
+  const equal = await posted(
+    await post(
+      '/production',
+      producer,
+      production(raw.batchId, '0.003', '0.003'),
+    ),
+  );
+  expect(await stock(equal.balances[1]!.batchId)).toBe('0.003');
+  expect(await stock(raw.batchId)).toBe('1.000');
+
+  const backdated = await output('500', day(-4));
+  const oldRaw = backdated.balances[0]!.batchId;
+  const invalid = production(oldRaw, '3000', '3000.001');
+  const correction = {
+    originalOperationId: backdated.operationId,
+    reason: 'Уточнение веса',
+    replacement: { kind: 'PRODUCTION', payload: invalid },
+  };
+  const movements = await db.stockMovement.count();
+  const operations = await db.operation.count();
+  for (const response of [
+    await post(
+      '/production',
+      producer,
+      production(raw.batchId, '0.999', '1.000'),
+    ),
+    await post('/admin/operations', admin, {
+      kind: 'PRODUCTION',
+      payload: { ...invalid, effectiveDate: day(-3) },
+    }),
+    await post('/corrections/preview', admin, correction),
+    await post('/corrections', admin, correction),
+  ]) {
+    expect(response.statusCode, response.body).toBe(400);
+    expect(response.json().error.message).toBe(
+      'Вес готовой продукции не может превышать вес израсходованного сырья',
+    );
+  }
+  for (const body of [
+    production(raw.batchId, '0', '0.001'),
+    production(raw.batchId, '0.001', '0'),
+  ])
+    expect((await post('/production', producer, body)).statusCode).toBe(400);
+  const insufficient = await post(
+    '/production',
+    producer,
+    production(raw.batchId, '1.001', '1.000'),
+  );
+  expect(insufficient.statusCode).toBe(409);
+  expect(insufficient.json().error.code).toBe('INSUFFICIENT_STOCK');
+  expect(await db.stockMovement.count()).toBe(movements);
+  expect(await db.operation.count()).toBe(operations);
+  expect(await stock(raw.batchId)).toBe('1.000');
+  expect(await stock(backdated.batchId)).toBe('500.000');
+});
+
 it('сверяет исторические остатки, отгрузки, списания и движение с журналом и ограничивает доступ к отчётам', async () => {
   const run = await output('500.123', day(-3));
   const shipment = {
@@ -1028,7 +1094,7 @@ it('недостаточный остаток отклоняет операци�
     'POST',
     '/production',
     producer,
-    production(batchId, '0.002'),
+    production(batchId, '0.002', '0.001'),
     key,
   );
   expect(response.statusCode).toBe(409);

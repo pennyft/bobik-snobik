@@ -1,9 +1,10 @@
+import { weightInGrams } from '@bobik/shared/weight';
+
 /** Exact integer grams for pure validation only; persistence uses Prisma.Decimal kg. */
 export const MAX_GRAMS = 999999999999999n;
 export function parseWeight(value: string): bigint {
   if (!/^(?:0|[1-9]\d{0,11})(?:\.\d{1,3})?$/.test(value)) throw new Error('INVALID_WEIGHT');
-  const [whole, fraction = ''] = value.split('.');
-  const grams = BigInt(whole!) * 1000n + BigInt(fraction.padEnd(3, '0'));
+  const grams = weightInGrams(value);
   if (grams <= 0n) throw new Error('INVALID_WEIGHT');
   return grams;
 }
