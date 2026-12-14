@@ -75,7 +75,7 @@ const reports = {
   icon: ClipboardList,
 };
 const correction = {
-  to: '/admin/corrections/new',
+  to: '/admin/corrections',
   label: 'Корректировка',
   icon: History,
 };

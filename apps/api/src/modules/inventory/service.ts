@@ -11,6 +11,7 @@ import type {
   ReceiptBody,
 } from './contracts.js';
 import { formatGrams, parseWeight, validateHistory } from './domain/ledger.js';
+import { numbers, documentNumber } from './document-queries.js';
 import { prepareExpense } from './expenses.js';
 
 type Db = Prisma.TransactionClient;
@@ -62,6 +63,7 @@ function canonical(command: Command): Command {
         originalOperationId: originalOperationId.toLowerCase(),
         reason,
         effectiveDate,
+        previewVersion: command.body.previewVersion,
         replacement: replacement && normalizeDocument(replacement),
       },
     };
@@ -522,6 +524,7 @@ type OperationContext = {
   preview: boolean;
 };
 type Posted = {
+  previewVersion?: string;
   operationId: string;
   number: string;
   balances: { batchId: string; number: string; quantity: string }[];
@@ -612,54 +615,180 @@ async function documentPost(
   return { operationId: operation.id, number: prepared.number, balances };
 }
 
-async function reverse(
-  context: OperationContext,
-  body: CorrectionBody,
-  effectiveDate: Date,
-): Promise<Posted> {
-  const { db, userId, request, createdAt, preview } = context;
+async function loadOriginal(db: Db, id: string) {
   const original = await db.operation.findUnique({
-    where: { id: body.originalOperationId },
+    where: { id },
     include: {
       movements: { include: { batch: { include: { balance: true } } } },
       reversedBy: true,
+      receipt: {
+        include: { batch: { include: { materialType: true } }, supplier: true },
+      },
+      production: {
+        include: {
+          inputs: true,
+          outputs: { include: { batch: { include: { productType: true } } } },
+        },
+      },
+      shipment: {
+        include: {
+          items: { orderBy: { batchSnapshot: 'asc' } },
+          customer: true,
+        },
+      },
+      writeOff: { include: { batch: true } },
+      correction: true,
     },
   });
   if (!original || !original.movements.length) throw missing();
   if (original.kind === 'CORRECTION' || original.reversedBy)
     throw conflict(
       'ALREADY_REVERSED',
-      'Эта операция недоступна для повторного сторно',
+      'Операция уже отменена или исправлена. Откройте актуальный документ в журнале.',
     );
+  const introduced = original.movements
+    .filter((row) => row.delta.isPositive())
+    .map((row) => row.batchId);
+  if (introduced.length) {
+    const linked = await db.operation.findMany({
+      where: {
+        id: { not: id },
+        kind: { not: 'CORRECTION' },
+        reversedBy: null,
+        movements: { some: { batchId: { in: introduced } } },
+      },
+      select: numbers,
+      take: 10,
+      orderBy: { createdAt: 'asc' },
+    });
+    if (linked.length)
+      throw conflict(
+        'DEPENDENT_OPERATIONS',
+        'Партию уже используют другие документы. Сначала проверьте их в журнале: ' +
+          linked.map(documentNumber).join(', '),
+      );
+  }
+  return original;
+}
+
+function sourceData(original: Awaited<ReturnType<typeof loadOriginal>>) {
+  const { receipt, production, shipment, writeOff } = original;
+  const effectiveDate = day(original.effectiveDate);
+  const labels: Record<string, string> = {};
+  const inactive: string[] = [];
+  function entry(item: { id: string; active: boolean }, snapshot: string) {
+    labels[item.id] = snapshot;
+    if (!item.active) inactive.push(snapshot);
+    return item.id;
+  }
+  function line(item: {
+    batchId: string;
+    batchSnapshot: string;
+    weight: Prisma.Decimal;
+  }) {
+    labels[item.batchId] = item.batchSnapshot;
+    return { batchId: item.batchId, weight: item.weight.toFixed(3) };
+  }
+  let document: Document;
+  let batchKind;
+  if (receipt && receipt.batch.materialType) {
+    document = {
+      kind: 'RECEIPT',
+      payload: {
+        effectiveDate,
+        materialTypeId: entry(
+          receipt.batch.materialType,
+          receipt.materialSnapshot,
+        ),
+        supplierId: entry(receipt.supplier, receipt.supplierSnapshot),
+        weight: receipt.weight.toFixed(3),
+      },
+    };
+  } else if (
+    production &&
+    production.inputs.length === 1 &&
+    production.outputs.length === 1 &&
+    production.outputs[0]?.batch.productType
+  ) {
+    const output = production.outputs[0];
+    document = {
+      kind: 'PRODUCTION',
+      payload: {
+        effectiveDate,
+        inputs: [line(production.inputs[0]!)],
+        outputs: [
+          {
+            productTypeId: entry(
+              output.batch.productType!,
+              output.productSnapshot,
+            ),
+            weight: output.weight.toFixed(3),
+          },
+        ],
+      },
+    };
+  } else if (shipment) {
+    document = {
+      kind: 'SHIPMENT',
+      payload: {
+        effectiveDate,
+        customerId: entry(shipment.customer, shipment.customerSnapshot),
+        items: shipment.items.map(line),
+      },
+    };
+  } else if (writeOff) {
+    batchKind = writeOff.batch.kind;
+    document = {
+      kind: 'WRITE_OFF',
+      payload: { effectiveDate, ...line(writeOff), reason: writeOff.reason },
+    };
+  } else
+    throw conflict(
+      'INVALID_SOURCE',
+      'Невозможно восстановить состав документа',
+    );
+  return {
+    number: documentNumber(original),
+    document,
+    labels,
+    inactive,
+    batchKind,
+  };
+}
+export async function correctionSource(db: Db, id: string) {
+  return sourceData(await loadOriginal(db, id));
+}
+
+async function reverse(
+  context: OperationContext,
+  body: CorrectionBody,
+  effectiveDate: Date,
+): Promise<Posted> {
+  const { db, userId, request, createdAt, preview } = context;
+  const original = await loadOriginal(db, body.originalOperationId);
   if (effectiveDate < original.effectiveDate)
     throw conflict(
       'INVALID_CORRECTION_DATE',
-      'Дата сторно не может быть раньше исходной операции',
+      'Дата отмены не может быть раньше исходной операции',
     );
-
-  const introduced = original.movements
-    .filter(
-      (row) =>
-        (original.kind === 'RECEIPT' || original.kind === 'PRODUCTION') &&
-        row.delta.isPositive(),
+  if (body.replacement) {
+    const { document } = sourceData(original);
+    if (body.replacement.kind !== document.kind)
+      throw conflict(
+        'INVALID_REPLACEMENT',
+        'Тип документа должен совпадать с исходным',
+      );
+    const replacement = normalizeDocument(body.replacement);
+    replacement.payload.effectiveDate ??= day(effectiveDate);
+    if (
+      JSON.stringify(normalizeDocument(document)) ===
+      JSON.stringify(replacement)
     )
-    .map((row) => row.batchId);
-  if (
-    introduced.length &&
-    (await db.stockMovement.findFirst({
-      where: {
-        batchId: { in: introduced },
-        operationId: { not: original.id },
-        operation: { kind: { not: 'CORRECTION' }, reversedBy: null },
-      },
-      select: { id: true },
-    }))
-  )
-    throw conflict(
-      'DEPENDENT_OPERATIONS',
-      'Сначала скорректируйте операции, использующие созданные партии',
-    );
-
+      throw conflict(
+        'NO_CHANGES',
+        'Измените данные документа. Одной причины для корректировки недостаточно.',
+      );
+  }
   const operation = await db.operation.create({
     data: { actorId: userId, kind: 'CORRECTION', effectiveDate, createdAt },
   });
@@ -848,6 +977,25 @@ export async function postInventory(
               'Укажите прошедшую хозяйственную дату по Минску',
             );
           }
+          let version: string | undefined;
+          if (
+            command.route === 'corrections' &&
+            (preview || command.body.previewVersion)
+          ) {
+            const balances = await db.stockBalance.findMany({
+              where: { batchId: { in: ids } },
+              orderBy: { batchId: 'asc' },
+              select: { batchId: true, quantity: true, updatedAt: true },
+            });
+            version = createHash('sha256')
+              .update(JSON.stringify(balances))
+              .digest('hex');
+            if (!preview && version !== command.body.previewVersion)
+              throw conflict(
+                'STALE_PREVIEW',
+                'Остатки изменились. Проверьте данные и подтвердите заново.',
+              );
+          }
           const result =
             command.route === 'corrections'
               ? await reverse(
@@ -864,7 +1012,8 @@ export async function postInventory(
                     command.route === 'admin/operations',
                   ),
                 );
-          if (!identity) throw new PreviewResult(result);
+          if (!identity)
+            throw new PreviewResult({ ...result, previewVersion: version });
           const responseBody = JSON.parse(
             JSON.stringify(result),
           ) as Prisma.InputJsonObject;
@@ -878,7 +1027,11 @@ export async function postInventory(
       );
     } catch (error) {
       if (error instanceof PreviewResult)
-        return { preview: true, balances: error.result.balances };
+        return {
+          preview: true,
+          previewVersion: error.result.previewVersion,
+          balances: error.result.balances,
+        };
       const retryable =
         error instanceof Prisma.PrismaClientKnownRequestError &&
         (error.code === 'P2034' ||

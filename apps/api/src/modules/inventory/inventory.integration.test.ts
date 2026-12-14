@@ -640,6 +640,59 @@ it('конкурентные отгрузка и списание делят о�
   ).toBe('100.000');
 });
 
+it('загружает исходные документы только для A, отклоняет неизменённую отгрузку и устаревший просмотр', async () => {
+  const a = await output('500', day(-2)),
+    b = await output();
+  const get = (id: string, user = admin) =>
+    route('GET', '/admin/operations/' + id, user);
+  const raw = await posted(await post('/receipts', producer, receipt('12')));
+  expect((await get(raw.operationId)).json().document.payload).toMatchObject(
+    receipt('12.000'),
+  );
+  expect((await get(a.operationId)).json().document.payload).toMatchObject({
+    effectiveDate: day(-2),
+    outputs: [{ weight: '500.000' }],
+  });
+  const items = [
+    { batchId: a.batchId, weight: '500' },
+    { batchId: b.batchId, weight: '2' },
+  ];
+  const original = await posted(
+    await post('/shipments', sales, ship(...items)),
+  );
+  expect((await get(original.operationId, sales)).statusCode).toBe(403);
+  expect((await get(original.operationId, producer)).statusCode).toBe(403);
+  const source = (await get(original.operationId)).json();
+  expect(source.document.payload.items).toHaveLength(2);
+  const body = {
+    originalOperationId: original.operationId,
+    reason: 'Уточнение',
+    replacement: { kind: 'SHIPMENT', payload: ship(...items.reverse()) },
+  };
+  expect((await post('/corrections', admin, body)).json().error.code).toBe(
+    'NO_CHANGES',
+  );
+  items[1]!.weight = '499.999';
+  const preview = await post('/corrections/preview', admin, body);
+  expect(preview.statusCode, preview.body).toBe(200);
+  await posted(await post('/write-offs', producer, writeOff(b.batchId, '1')));
+  const stale = await post('/corrections', admin, {
+    ...body,
+    previewVersion: preview.json().previewVersion,
+  });
+  expect(stale.json().error.code).toBe('STALE_PREVIEW');
+  expect(await stock(a.batchId)).toBe('0.000');
+  const fresh = await post('/corrections/preview', admin, body);
+  await posted(
+    await post('/corrections', admin, {
+      ...body,
+      previewVersion: fresh.json().previewVersion,
+    }),
+  );
+  expect(await stock(a.batchId)).toBe('0.001');
+  expect(await stock(b.batchId)).toBe('497.000');
+  expect((await get(original.operationId)).statusCode).toBe(409);
+});
 it('проводит полный цикл и сохраняет аудит первоначального списания, сторно и замены', async () => {
   const a = await output();
   await posted(

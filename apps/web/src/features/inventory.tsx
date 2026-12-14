@@ -50,6 +50,7 @@ type Detail = Batch & {
   products?: Trace[];
 };
 type Movement = {
+  operationId: string;
   id: string;
   number: string;
   kind: string;
@@ -60,6 +61,7 @@ type Movement = {
   reversedBy?: string;
 };
 type Run = {
+  reversedBy?: string;
   operationId: string;
   number: string;
   effectiveDate: string;
@@ -76,6 +78,7 @@ type Intent = {
   mode: PostingMode;
   body: object;
   summary: string;
+  path?: string;
   uncertain?: boolean;
 };
 const statuses = {
@@ -155,7 +158,9 @@ export function PendingInventory() {
     intent?.uncertain && (
       <p className="pending-banner" role="status">
         Проверяем статус операции.{' '}
-        <Link to={modeUrl(intent.mode)}>Вернуться к проверке</Link>
+        <Link to={intent.path ?? modeUrl(intent.mode)}>
+          Вернуться к проверке
+        </Link>
       </p>
     )
   );
@@ -249,12 +254,14 @@ function BatchList({ kind, status }: { kind: Batch['kind']; status: string }) {
 }
 
 export function BatchDetail({
+  admin,
   canPost,
   canReadProduction,
   canReadShipments = false,
 }: {
   canPost: boolean;
   canReadProduction: boolean;
+  admin: boolean;
   canReadShipments?: boolean;
 }) {
   const { id } = useParams();
@@ -326,7 +333,7 @@ export function BatchDetail({
         </p>
       )}
       {(canReadProduction || canReadShipments) && (
-        <History key={batch.id} batchId={batch.id} />
+        <History admin={admin} key={batch.id} batchId={batch.id} />
       )}
     </>
   );
@@ -359,7 +366,16 @@ function TraceList({
   );
 }
 
-function History({ batchId }: { batchId: string }) {
+export function CorrectionActions({ id }: { id: string }) {
+  const path = '/admin/corrections/new?operationId=' + id;
+  return (
+    <div className="document-links">
+      <Link to={path}>Корректировать</Link>
+      <Link to={path + '&cancel=1'}>Отменить операцию</Link>
+    </div>
+  );
+}
+function History({ batchId, admin }: { batchId: string; admin: boolean }) {
   const list = useList<Movement>(`/batches/${batchId}/history?sort=desc`);
   return (
     <section className="panel">
@@ -388,6 +404,9 @@ function History({ batchId }: { batchId: string }) {
                 {row.number}
                 {row.reason && ` · Причина: ${row.reason}`}
                 {row.reversedBy && ` · Сторнировано: ${row.reversedBy}`}
+                {admin && !row.reversedBy && row.kind !== 'CORRECTION' && (
+                  <CorrectionActions id={row.operationId} />
+                )}
               </div>
             ),
           },
@@ -400,7 +419,13 @@ function History({ batchId }: { batchId: string }) {
   );
 }
 
-export function ProductionHistory({ canPost }: { canPost: boolean }) {
+export function ProductionHistory({
+  canPost,
+  admin,
+}: {
+  canPost: boolean;
+  admin: boolean;
+}) {
   const [params, setParams] = useSearchParams();
   const impact = params.get('batchId');
   return (
@@ -453,12 +478,12 @@ export function ProductionHistory({ canPost }: { canPost: boolean }) {
           </p>
         )}
       </section>
-      <Runs key={params.toString()} filter={params} />
+      <Runs admin={admin} key={params.toString()} filter={params} />
     </>
   );
 }
 
-function Runs({ filter }: { filter: URLSearchParams }) {
+function Runs({ filter, admin }: { filter: URLSearchParams; admin: boolean }) {
   const query = new URLSearchParams(filter);
   query.set('sort', 'desc');
   const list = useList<Run>(`/production?${query}`);
@@ -470,7 +495,17 @@ function Runs({ filter }: { filter: URLSearchParams }) {
         rows={list.result?.items ?? []}
         identify={(row) => row.operationId}
         columns={[
-          { label: 'Документ', cell: (row) => row.number },
+          {
+            label: 'Документ',
+            cell: (row) => (
+              <>
+                {row.number}
+                {admin && !row.reversedBy && (
+                  <CorrectionActions id={row.operationId} />
+                )}
+              </>
+            ),
+          },
           { label: 'Дата', cell: (row) => displayDate(row.effectiveDate) },
           {
             label: 'Расход',
@@ -645,13 +680,19 @@ export const directoryTitle = (entry: Entry) => entry.name;
 export const batchTitle = (batch: Batch) =>
   `${batch.number} · ${batch.name} · остаток ${kg(batch.quantity)}`;
 
+export function useCorrectionIntent() {
+  const state = useContext(storage);
+  return state?.intent?.mode === 'corrections' ? state.intent : undefined;
+}
 export function PostingForm({
+  confirmLabel = 'Провести',
   mode,
   title,
   note,
   children,
   prepare,
 }: {
+  confirmLabel?: string;
   mode: PostingMode;
   title: string;
   note?: string;
@@ -745,10 +786,16 @@ export function PostingForm({
       return false;
     }
   }
-  if (intent && intent.mode !== mode)
+  if (
+    intent &&
+    (intent.mode !== mode ||
+      (intent.path && intent.path !== location.pathname + location.search))
+  )
     return (
       <p>
-        <Link to={modeUrl(intent.mode)}>Завершите подготовленную операцию</Link>
+        <Link to={intent.path ?? modeUrl(intent.mode)}>
+          Завершите подготовленную операцию
+        </Link>
       </p>
     );
   async function send() {
@@ -830,15 +877,17 @@ export function PostingForm({
             ))}
           </ul>
           <div className="form-actions">
-            <button
-              type="button"
-              onClick={() => {
-                setPosted(undefined);
-                setEditingKey((value) => value + 1);
-              }}
-            >
-              Новая операция
-            </button>
+            {mode !== 'corrections' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setPosted(undefined);
+                  setEditingKey((value) => value + 1);
+                }}
+              >
+                Новая операция
+              </button>
+            )}
             <Link className="button secondary" to={journalUrl[mode]}>
               К журналу операций
             </Link>
@@ -898,7 +947,16 @@ export function PostingForm({
                     return;
                   }
                   setError('');
-                  setIntent({ key: crypto.randomUUID(), mode, body, summary });
+                  setIntent({
+                    key: crypto.randomUUID(),
+                    mode,
+                    body,
+                    summary,
+                    path:
+                      mode === 'corrections'
+                        ? location.pathname + location.search
+                        : undefined,
+                  });
                 }}
               >
                 {children}
@@ -944,7 +1002,9 @@ export function PostingForm({
               ? 'Проверяем статус операции'
               : 'Подтвердите проведение'}
           </h2>
-          <p>{intent.summary}</p>
+          <p style={{ whiteSpace: 'pre-line', overflowWrap: 'anywhere' }}>
+            {intent.summary}
+          </p>
           {intent.uncertain && (
             <p>Повтор использует исходные данные и тот же ключ операции.</p>
           )}
@@ -954,7 +1014,7 @@ export function PostingForm({
                 ? 'Подождите…'
                 : intent.uncertain
                   ? 'Проверить результат'
-                  : 'Провести'}
+                  : confirmLabel}
             </button>
             {!intent.uncertain && (
               <button className="secondary" onClick={() => setIntent()}>

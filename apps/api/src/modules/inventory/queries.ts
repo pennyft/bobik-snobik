@@ -325,7 +325,12 @@ export async function listProduction(db: PrismaClient, filter: Dates) {
           { operationId: filter.sort },
         ],
         include: {
-          operation: { select: { effectiveDate: true } },
+          operation: {
+            select: {
+              effectiveDate: true,
+              reversedBy: { select: { number: true } },
+            },
+          },
           inputs: true,
           outputs: true,
         },
@@ -338,6 +343,7 @@ export async function listProduction(db: PrismaClient, filter: Dates) {
     rows.map(({ operation, inputs, outputs, ...row }) => ({
       ...row,
       effectiveDate: date(operation.effectiveDate),
+      reversedBy: operation.reversedBy?.number,
       inputs: inputs.map((line) => ({ ...line, weight: fixed(line.weight) })),
       outputs: outputs.map((line) => ({ ...line, weight: fixed(line.weight) })),
     })),

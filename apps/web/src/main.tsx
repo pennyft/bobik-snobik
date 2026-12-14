@@ -427,7 +427,11 @@ function App() {
               path="/raw-batches/:id"
               element={
                 canReadProduction ? (
-                  <BatchDetail canPost={canPost} canReadProduction />
+                  <BatchDetail
+                    admin={admin}
+                    canPost={canPost}
+                    canReadProduction
+                  />
                 ) : (
                   denied
                 )
@@ -441,6 +445,7 @@ function App() {
               path="/product-batches/:id"
               element={
                 <BatchDetail
+                  admin={admin}
                   canPost={canPost}
                   canReadProduction={canReadProduction}
                   canReadShipments={canReadShipments}
@@ -451,7 +456,7 @@ function App() {
               path="/production"
               element={
                 canReadProduction ? (
-                  <ProductionHistory canPost={canPost} />
+                  <ProductionHistory admin={admin} canPost={canPost} />
                 ) : (
                   denied
                 )
@@ -472,6 +477,7 @@ function App() {
               element={
                 canReadShipments ? (
                   <DocumentHistory
+                    admin={admin}
                     key="shipments"
                     kind="shipments"
                     canPost={canShip}
@@ -496,6 +502,7 @@ function App() {
               element={
                 canReadProduction ? (
                   <DocumentHistory
+                    admin={admin}
                     key="write-offs"
                     kind="write-offs"
                     canPost={canPost}

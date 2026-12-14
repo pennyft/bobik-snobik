@@ -1,13 +1,15 @@
-import { useContext, useState } from 'react';
-import { Link, useSearchParams } from 'react-router';
+import { useContext, useEffect, useState } from 'react';
+import { Link, Navigate, useSearchParams } from 'react-router';
 import { Plus } from 'lucide-react';
 import { productionWeightError } from '@bobik/shared/weight';
 import { DataTable, SectionHeading } from '../components/workspace';
 import { api, type Entry } from '../lib/api';
-import { ActionForm, field, RequiredField } from './access/forms';
+import { ActionForm, message, field, RequiredField } from './access/forms';
 import { ListControls, useList } from './access/admin';
 import {
   PostingForm,
+  CorrectionActions,
+  useCorrectionIntent,
   DraftText,
   Picker,
   batchTitle,
@@ -59,6 +61,7 @@ type Correction = Stamp & {
     replacementOperationId?: string;
   };
 };
+
 const optionalDate = (values: FormData, name: string) =>
   field(values, name) || undefined;
 const requiredReason = (values: FormData, name: string) => {
@@ -145,6 +148,7 @@ function ShipmentFields() {
     .getAll('shipmentRow')
     .map(Number);
   const [rows, setRows] = useState(saved.length ? saved : [0]);
+  const nextRow = Math.max(...saved, ...rows) + 1;
   return (
     <>
       <Directory type="customers" label="Получатель" name="customer" />
@@ -177,7 +181,7 @@ function ShipmentFields() {
         data-draft-row
         className="secondary"
         disabled={rows.length >= 100}
-        onClick={() => setRows([...rows, Math.max(...rows) + 1])}
+        onClick={() => setRows([...rows, nextRow])}
       >
         Добавить партию
       </button>
@@ -207,7 +211,8 @@ function DocumentFields({ kind }: { kind: Kind }) {
 }
 
 function WriteOffFields() {
-  const saved = new URLSearchParams(useContext(DraftInput)).get('batchKind');
+  const fields = useContext(DraftInput);
+  const saved = new URLSearchParams(fields).get('batchKind');
   const [kind, setKind] = useState<Batch['kind'] | ''>(
     saved === 'RAW' || saved === 'PRODUCT' ? saved : '',
   );
@@ -227,19 +232,28 @@ function WriteOffFields() {
           <option value="PRODUCT">Продукция</option>
         </select>
       </label>
-      <BatchChoice
-        key={kind}
-        kind={kind || undefined}
-        label="Партия"
-        name="batch"
-      />
+      <DraftInput.Provider
+        value={saved && kind && kind !== saved ? [] : fields}
+      >
+        <BatchChoice
+          key={kind}
+          kind={kind || undefined}
+          label="Партия"
+          name="batch"
+        />
+      </DraftInput.Provider>
       <Weight />
       <Reason />
     </>
   );
 }
 
-function makeDocument(kind: Kind, values: FormData, effectiveDate?: string) {
+function makeDocument(
+  kind: Kind,
+  values: FormData,
+  effectiveDate?: string,
+  snapshot = false,
+) {
   if (kind === 'SHIPMENT') {
     const items = values.getAll('shipmentRow').map((id) => ({
       batchId: field(values, `batch-${id}`),
@@ -287,7 +301,7 @@ function makeDocument(kind: Kind, values: FormData, effectiveDate?: string) {
   const consumed = weight(values, 'weight');
   const produced = weight(values, 'output');
   const error = productionWeightError(consumed, produced);
-  if (error) throw new Error(error);
+  if (!snapshot && error) throw new Error(error);
   return {
     kind,
     payload: {
@@ -300,7 +314,7 @@ function makeDocument(kind: Kind, values: FormData, effectiveDate?: string) {
       ],
       effectiveDate,
     },
-    summary: `${field(values, 'batchLabel')} · расход ${kg(consumed)} · выпуск ${kg(produced)}`,
+    summary: `${field(values, 'batchLabel')} · расход ${kg(consumed)} · ${field(values, 'productLabel')} · выпуск ${kg(produced)}`,
   };
 }
 
@@ -320,18 +334,17 @@ export function ExpenseForm({ kind }: { kind: 'SHIPMENT' | 'WRITE_OFF' }) {
   );
 }
 
-function KindFields({ replacement = false }: { replacement?: boolean }) {
-  const [kind, setKind] = useState<Kind | ''>(replacement ? '' : 'RECEIPT');
+function KindFields() {
+  const [kind, setKind] = useState<Kind>('RECEIPT');
   return (
     <>
       <label>
-        {replacement ? 'Новый документ после сторно' : 'Вид операции'}
+        Вид операции
         <select
           name="kind"
           value={kind}
-          onChange={(event) => setKind(event.target.value as Kind | '')}
+          onChange={(event) => setKind(event.target.value as Kind)}
         >
-          {replacement && <option value="">Только сторно</option>}
           {Object.entries(labels).map(([name, label]) => (
             <option value={name} key={name}>
               {label}
@@ -342,12 +355,7 @@ function KindFields({ replacement = false }: { replacement?: boolean }) {
       {kind && (
         <fieldset className="form-fields stock-line" key={kind}>
           <legend>{labels[kind]}</legend>
-          {replacement && (
-            <label>
-              Дата нового документа
-              <input type="date" name="replacementDate" />
-            </label>
-          )}
+
           <DocumentFields kind={kind} />
         </fieldset>
       )}
@@ -382,56 +390,210 @@ export function BackdateForm() {
   );
 }
 
+type Line = { batchId: string; weight: string };
+type Original = {
+  number: string;
+  labels: Record<string, string>;
+  inactive: string[];
+  batchKind?: Batch['kind'];
+  document: { payload: { effectiveDate: string } } & (
+    | {
+        kind: 'RECEIPT';
+        payload: { supplierId: string; materialTypeId: string; weight: string };
+      }
+    | {
+        kind: 'PRODUCTION';
+        payload: {
+          inputs: [Line];
+          outputs: [{ productTypeId: string; weight: string }];
+        };
+      }
+    | { kind: 'SHIPMENT'; payload: { customerId: string; items: Line[] } }
+    | { kind: 'WRITE_OFF'; payload: Line & { reason: string } }
+  );
+};
+function initialFields({ document, labels, batchKind }: Original) {
+  const values = new FormData();
+  function select(name: string, id: string) {
+    values.set(name, id);
+    values.set(name + 'Label', labels[id] ?? id);
+  }
+  function amount(name: string, value: string) {
+    values.set(name, value.replace('.', ','));
+  }
+  switch (document.kind) {
+    case 'RECEIPT':
+      select('material', document.payload.materialTypeId);
+      select('supplier', document.payload.supplierId);
+      amount('weight', document.payload.weight);
+      break;
+    case 'PRODUCTION': {
+      const input = document.payload.inputs[0],
+        output = document.payload.outputs[0];
+      select('batch', input.batchId);
+      select('product', output.productTypeId);
+      amount('weight', input.weight);
+      amount('output', output.weight);
+      break;
+    }
+    case 'SHIPMENT':
+      select('customer', document.payload.customerId);
+      document.payload.items.forEach((item, index) => {
+        values.append('shipmentRow', String(index));
+        select('batch-' + index, item.batchId);
+        amount('weight-' + index, item.weight);
+      });
+      break;
+    case 'WRITE_OFF':
+      values.set('batchKind', batchKind ?? '');
+      select('batch', document.payload.batchId);
+      amount('weight', document.payload.weight);
+      values.set('reason', document.payload.reason);
+  }
+  return values;
+}
 export function CorrectionForm() {
+  const [params] = useSearchParams();
+  const id = params.get('operationId');
+  return id ? (
+    <EditOriginal
+      key={params.toString()}
+      id={id}
+      cancel={params.get('cancel') === '1'}
+    />
+  ) : (
+    <Navigate replace to="/admin/corrections" />
+  );
+}
+function EditOriginal({ id, cancel }: { id: string; cancel: boolean }) {
+  const intent = useCorrectionIntent();
+  const [recovering] = useState(Boolean(intent?.uncertain));
+  const [source, setSource] = useState<Original>();
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let active = true;
+    void api<Original>('/admin/operations/' + encodeURIComponent(id))
+      .then((data) => {
+        if (active) setSource(data);
+      })
+      .catch((reason) => {
+        if (active) setError(message(reason));
+      });
+    return () => {
+      active = false;
+    };
+  }, [id]);
+  const title = cancel ? 'Отменить операцию' : 'Корректировка операции';
+  const confirmLabel = cancel ? 'Подтвердить отмену' : 'Сохранить изменения';
+  if (!source) {
+    if (recovering)
+      return (
+        <PostingForm
+          mode="corrections"
+          title={title}
+          prepare={async () => {
+            throw new Error('Обновите документ');
+          }}
+        >
+          {null}
+        </PostingForm>
+      );
+    return error ? (
+      <section className="panel">
+        <p role="alert">{error}</p>
+        <Link to="/admin/corrections">К журналу операций</Link>
+      </section>
+    ) : (
+      <p role="status">Загружаем документ…</p>
+    );
+  }
+  const initial = initialFields(source);
+  const {
+    kind,
+    payload: { effectiveDate },
+  } = source.document;
+  const before = makeDocument(kind, initial, effectiveDate, true).summary;
   return (
     <PostingForm
       mode="corrections"
-      title="Корректировка операции"
-      note="Сторно добавляет обратные движения. Исходный документ сохраняется в истории."
+      title={title}
+      confirmLabel={confirmLabel}
+      note={
+        labels[kind] + ' ' + source.number + ' · ' + displayDate(effectiveDate)
+      }
       prepare={async (values) => {
-        const kind = field(values, 'kind') as Kind | '';
-        const replacement = kind
-          ? makeDocument(kind, values, optionalDate(values, 'replacementDate'))
-          : undefined;
         const reason = requiredReason(values, 'correctionReason');
+        const date = field(values, 'date');
+        const replacement = cancel
+          ? undefined
+          : makeDocument(kind, values, date);
         const body = {
-          originalOperationId: field(values, 'original'),
+          originalOperationId: id,
           reason,
-          effectiveDate: optionalDate(values, 'date'),
-          replacement: replacement && {
-            kind: replacement.kind,
-            payload: replacement.payload,
-          },
+          effectiveDate: cancel ? date : effectiveDate,
+          replacement: replacement && { kind, payload: replacement.payload },
         };
         const estimated = await api<{
+          previewVersion: string;
           balances: { number: string; quantity: string }[];
         }>('/corrections/preview', 'POST', body);
         return {
-          body,
-          summary: `${field(values, 'originalLabel')}. Причина: ${reason}. Предварительные остатки: ${estimated.balances
-            .map(
+          body: { ...body, previewVersion: estimated.previewVersion },
+          summary: [
+            'Было: ' + displayDate(effectiveDate) + ' · ' + before,
+            '→ Стало: ' +
+              displayDate(date) +
+              ' · ' +
+              (replacement?.summary ?? 'Операция отменена'),
+            'Причина: ' + reason,
+            '',
+            'Остатки после подтверждения',
+            ...estimated.balances.map(
               (row) =>
-                `${row.number.startsWith('Предпросмотр') ? 'новая партия' : row.number} — ${kg(row.quantity)}`,
-            )
-            .join('; ')}.`,
+                (row.number.startsWith('Предпросмотр')
+                  ? 'Новая партия'
+                  : row.number) +
+                ' — ' +
+                kg(row.quantity),
+            ),
+          ].join('\n'),
         };
       }}
     >
-      <Picker<Source>
-        path="/admin/operations?sort=desc"
-        eligible={(row) => row.kind !== 'CORRECTION' && !row.reversedBy}
-        label="Исходная операция"
-        name="original"
-        title={(row) =>
-          `${row.number} · ${operationLabel(row.kind)} · ${displayDate(row.effectiveDate)}`
-        }
-      />
+      {cancel ? (
+        <p>{before}. Документ останется в истории.</p>
+      ) : (
+        <>
+          {!!source.inactive.length && (
+            <p role="alert">
+              В архиве: {source.inactive.join(', ')}. Выберите действующие
+              значения.
+            </p>
+          )}
+          <DraftInput.Provider
+            value={Array.from(initial, ([name, value]): [string, string] => [
+              name,
+              String(value),
+            ])}
+          >
+            <DocumentFields kind={kind} />
+          </DraftInput.Provider>
+        </>
+      )}
       <label>
-        Дата сторно, по умолчанию сегодня
-        <input name="date" type="date" />
+        {cancel ? 'Дата отмены' : 'Хозяйственная дата'}
+        <input
+          name="date"
+          type="date"
+          defaultValue={effectiveDate}
+          min={cancel ? effectiveDate : undefined}
+          required
+        />
       </label>
-      <Reason label="Причина корректировки" name="correctionReason" />
-      <KindFields replacement />
+      <Reason
+        label={cancel ? 'Причина отмены' : 'Причина корректировки'}
+        name="correctionReason"
+      />
     </PostingForm>
   );
 }
@@ -487,10 +649,12 @@ function usePath(base: string) {
   return `${base}?${params}`;
 }
 export function DocumentHistory({
+  admin,
   kind,
   canPost,
 }: {
   kind: 'shipments' | 'write-offs';
+  admin: boolean;
   canPost: boolean;
 }) {
   const [params] = useSearchParams();
@@ -515,14 +679,16 @@ export function DocumentHistory({
         </p>
       )}
       <Period />
-      <DocumentRows key={path} path={path} kind={kind} />
+      <DocumentRows admin={admin} key={path} path={path} kind={kind} />
     </>
   );
 }
 function DocumentRows({
+  admin,
   path,
   kind,
 }: {
+  admin: boolean;
   path: string;
   kind: 'shipments' | 'write-offs';
 }) {
@@ -540,6 +706,9 @@ function DocumentRows({
             cell: (row) => (
               <>
                 <strong>{row.number}</strong>
+                {admin && !row.reversedBy && (
+                  <CorrectionActions id={row.operationId} />
+                )}
                 {row.reversedBy && (
                   <small className="cell-note">
                     Сторнировано: {row.reversedBy.number}
@@ -589,9 +758,6 @@ export function Corrections() {
         title="Операции и корректировки"
         action={
           <div className="heading-actions">
-            <Link className="button" to="/admin/corrections/new">
-              Оформить корректировку
-            </Link>
             <Link className="button secondary" to="/admin/operations/new">
               Провести задним числом
             </Link>
@@ -644,8 +810,10 @@ export function Corrections() {
                     )}
                   </div>
                 </>
-              ) : (
+              ) : row.reversedBy ? (
                 '—'
+              ) : (
+                <CorrectionActions id={row.operationId} />
               ),
           },
         ]}
@@ -653,7 +821,6 @@ export function Corrections() {
     </>
   );
 }
-
 type Event = {
   id: string;
   action: string;

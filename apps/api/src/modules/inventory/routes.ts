@@ -1,3 +1,4 @@
+import { correctionSource } from './service.js';
 import type { PrismaClient } from '@prisma/client';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -122,6 +123,14 @@ export function registerInventory(
     async (request) => {
       await auth.session(request, { role: 'A' });
       return listOperations(db, operationsQuery.parse(request.query));
+    },
+  );
+  app.get(
+    '/admin/operations/:id',
+    contract({ params: idParams }),
+    async (request) => {
+      await auth.session(request, { role: 'A' });
+      return correctionSource(db, idParams.parse(request.params).id);
     },
   );
   app.get('/audit', contract({ query: auditQuery }), async (request) => {

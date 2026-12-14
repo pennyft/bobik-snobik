@@ -121,7 +121,9 @@ test('принимает сырьё, проводит выпуск и восст
   const rawNumber = (await receipt.innerText()).split(': ')[1]!;
   await page.getByRole('link', { name: 'Сырьё', exact: true }).click();
   await page.getByRole('link', { name: new RegExp(rawNumber) }).click();
-  await expect(page.getByText('5,003 кг', { exact: true })).toBeVisible();
+  await expect(
+    page.locator('.batch-summary').getByText('5,003 кг', { exact: true }),
+  ).toBeVisible();
   await page.getByRole('link', { name: 'Оформить выпуск из партии' }).click();
   await expect(
     page.getByRole('option', { name: new RegExp(rawNumber) }),
@@ -281,22 +283,48 @@ test('отгружает две партии, списывает, показыв
   await page.getByLabel('Пароль', { exact: true }).fill(administrator.password);
   await page.getByRole('button', { name: 'Войти' }).click();
   await section(page, 'Корректировки');
-  await page.getByRole('link', { name: 'Оформить корректировку' }).click();
-  const source = page.getByRole('combobox', {
-    name: 'Исходная операция',
-    exact: true,
-  });
-  await source.selectOption(
-    (await source
-      .getByRole('option', { name: new RegExp(writeOff) })
-      .getAttribute('value'))!,
+  await page
+    .locator('tr')
+    .filter({ hasText: 'О-' })
+    .getByText('Корректировать')
+    .click();
+  await expect(page.getByLabel('Вес строки 1, кг')).toHaveValue('0,050');
+  await expect(page.getByLabel('Вес строки 2, кг')).toHaveValue('1,000');
+  await page.getByLabel('Причина корректировки').fill('Проверка без изменений');
+  await page.getByRole('button', { name: 'Проверить данные' }).click();
+  await expect(page.getByText(/Измените данные документа/)).toBeVisible();
+  await page.goBack();
+  const row = page.locator('tr').filter({ hasText: writeOff });
+  await row.getByText('Корректировать').click();
+  await expect(page.getByLabel('Вес, кг', { exact: true })).toHaveValue(
+    '0,250',
   );
+  await expect(
+    page.getByRole('textbox', { name: 'Причина', exact: true }),
+  ).toHaveValue('Контроль качества');
+  await page.getByLabel('Вес, кг', { exact: true }).fill('0,200');
   await page.getByLabel('Причина корректировки').fill('Повторное взвешивание');
   await page.getByRole('button', { name: 'Проверить данные' }).click();
   await expect(
-    page.getByText(/Предварительные остатки: .*2,000 кг/),
+    page.getByText(/Было:.*0,250 кг.*Стало:.*0,200 кг.*1,800 кг/s),
   ).toBeVisible();
-  await page.getByRole('button', { name: 'Провести', exact: true }).click();
+  await page.getByRole('button', { name: 'Сохранить изменения' }).click();
+  await expect(
+    page.getByRole('heading', { name: /^Проведено: К-/ }),
+  ).toBeVisible();
+  await page.getByText('К журналу операций').click();
+  await page
+    .locator('tr')
+    .filter({ hasText: 'СП-' })
+    .getByText('Отменить операцию')
+    .first()
+    .click();
+  await page.getByLabel('Причина отмены').fill('Повторный документ');
+  await page.getByRole('button', { name: 'Проверить данные' }).click();
+  await expect(
+    page.getByText(/Остатки после подтверждения.*2,000 кг/s),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Подтвердить отмену' }).click();
   await expect(
     page.getByRole('heading', { name: /^Проведено: К-/ }),
   ).toBeVisible();
@@ -305,7 +333,9 @@ test('отгружает две партии, списывает, показыв
   await expect(
     page.getByRole('heading', { name: 'Журнал движений' }),
   ).toBeVisible();
-  await expect(page.getByText(/Списание .*Контроль качества/)).toBeVisible();
+  await expect(
+    page.getByText(/Списание .*Контроль качества/).first(),
+  ).toBeVisible();
   await expect(page.getByText(/Сторно .*Повторное взвешивание/)).toBeVisible();
 });
 

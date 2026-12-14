@@ -50,6 +50,10 @@ export const correctionBody = z.strictObject({
   originalOperationId: z.uuid(),
   reason,
   effectiveDate: z.iso.date().optional(),
+  previewVersion: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
   replacement: documentBody.optional(),
 });
 export type Document = z.infer<typeof documentBody>;
