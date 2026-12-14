@@ -1197,6 +1197,34 @@ button:disabled {
 .document-links {
   gap: 4px 12px;
 }
+.correction-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-block: 5px;
+}
+.correction-actions .button {
+  padding: 7px 10px;
+  font-size: 0.8125rem;
+  text-align: center;
+  overflow-wrap: normal;
+}
+.correction-actions svg {
+  flex-shrink: 0;
+}
+.correction-actions .secondary {
+  color: var(--error);
+  border-color: color-mix(in srgb, var(--error) 48%, var(--surface));
+}
+.correction-actions .secondary:hover {
+  border-color: var(--error);
+  background: color-mix(in srgb, var(--error) 6%, var(--surface));
+}
+@media (max-width: 767px) {
+  .data-table .correction-actions .button {
+    width: 100%;
+  }
+}
 .record-editor > summary > .status-chip {
   display: inline-block;
   margin-left: auto;

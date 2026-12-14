@@ -8,7 +8,7 @@ import {
   type ContextType,
 } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router';
-import { Check, Plus, Search } from 'lucide-react';
+import { Ban, Check, Pencil, Plus, Search } from 'lucide-react';
 import { DataTable, SectionHeading } from '../components/workspace';
 import {
   normalizeWeightInput,
@@ -369,9 +369,15 @@ function TraceList({
 export function CorrectionActions({ id }: { id: string }) {
   const path = '/admin/corrections/new?operationId=' + id;
   return (
-    <div className="document-links">
-      <Link to={path}>Корректировать</Link>
-      <Link to={path + '&cancel=1'}>Отменить операцию</Link>
+    <div className="correction-actions">
+      <Link className="button" to={path}>
+        <Pencil size={16} aria-hidden="true" />
+        Корректировать
+      </Link>
+      <Link className="button secondary" to={path + '&cancel=1'}>
+        <Ban size={16} aria-hidden="true" />
+        Отменить операцию
+      </Link>
     </div>
   );
 }
