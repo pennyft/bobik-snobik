@@ -7,7 +7,9 @@ import { api, type Entry } from '../lib/api';
 import { ActionForm, message, field, RequiredField } from './access/forms';
 import { ListControls, useList } from './access/admin';
 import {
+  RawSelection,
   PostingForm,
+  BatchNumber,
   CorrectionActions,
   useCorrectionIntent,
   DraftText,
@@ -44,6 +46,11 @@ type Shipment = Stamp & {
   items: {
     batchId: string;
     batchSnapshot: string;
+    id: string;
+    article?: string;
+    skuName?: string;
+    packGrams?: number;
+    packs?: number;
     productSnapshot: string;
     weight: string;
   }[];
@@ -142,11 +149,15 @@ function Reason({
 }
 
 function ShipmentFields() {
-  const path = '/batches?available=true&kind=PRODUCT';
-  const first = useList<Batch>(path, useContext(DraftAccess)?.online ?? true);
-  const saved = new URLSearchParams(useContext(DraftInput))
-    .getAll('shipmentRow')
-    .map(Number);
+  const path = '/skus';
+  const first = useList<{
+    id: string;
+    article: string;
+    name: string;
+    packGrams: number;
+  }>(path, useContext(DraftAccess)?.online ?? true);
+  const initial = new URLSearchParams(useContext(DraftInput));
+  const saved = initial.getAll('shipmentRow').map(Number);
   const [rows, setRows] = useState(saved.length ? saved : [0]);
   const nextRow = Math.max(...saved, ...rows) + 1;
   return (
@@ -154,16 +165,29 @@ function ShipmentFields() {
       <Directory type="customers" label="Получатель" name="customer" />
       {rows.map((id, index) => (
         <fieldset className="form-fields stock-line" key={id}>
-          <legend>Партия {index + 1}</legend>
+          <legend>Товар {index + 1}</legend>
           <input type="hidden" name="shipmentRow" value={id} />
-          <Picker<Batch>
+          <Picker
             path={path}
             shared={first}
-            title={batchTitle}
-            label={`Партия продукции ${index + 1}`}
-            name={`batch-${id}`}
+            title={(item) =>
+              item.article + ' · ' + item.name + ' · ' + item.packGrams + ' г'
+            }
+            label={'Товар ' + (index + 1)}
+            name={'sku-' + id}
           />
-          <Weight label={`Вес строки ${index + 1}, кг`} name={`weight-${id}`} />
+          <RequiredField label={'Количество пачек ' + (index + 1)}>
+            <input
+              type="number"
+              inputMode="numeric"
+              min={1}
+              step={1}
+              max={2147483647}
+              name={'packs-' + id}
+              required
+              defaultValue={initial.get('packs-' + id) ?? ''}
+            />
+          </RequiredField>
           {rows.length > 1 && (
             <button
               type="button"
@@ -183,7 +207,7 @@ function ShipmentFields() {
         disabled={rows.length >= 100}
         onClick={() => setRows([...rows, nextRow])}
       >
-        Добавить партию
+        Добавить товар
       </button>
     </>
   );
@@ -195,6 +219,7 @@ function DocumentFields({ kind }: { kind: Kind }) {
   if (kind === 'RECEIPT')
     return (
       <>
+        <BatchNumber />
         <Directory type="material-types" label="Вид сырья" name="material" />
         <Directory type="suppliers" label="Поставщик" name="supplier" />
         <Weight />
@@ -202,6 +227,7 @@ function DocumentFields({ kind }: { kind: Kind }) {
     );
   return (
     <>
+      <BatchNumber />
       <BatchChoice kind="RAW" label="Партия сырья" name="batch" />
       <Directory type="product-types" label="Вид продукции" name="product" />
       <Weight label="Расход сырья, кг" />
@@ -255,22 +281,28 @@ function makeDocument(
   snapshot = false,
 ) {
   if (kind === 'SHIPMENT') {
-    const items = values.getAll('shipmentRow').map((id) => ({
-      batchId: field(values, `batch-${id}`),
-      weight: weight(values, `weight-${id}`),
+    const ids = values.getAll('shipmentRow');
+    const items = ids.map((id) => ({
+      skuId: field(values, 'sku-' + id),
+      packs: Number(field(values, 'packs-' + id)),
     }));
-    if (new Set(items.map((row) => row.batchId)).size !== items.length)
-      throw new Error('Выберите разные партии');
+    if (new Set(items.map((x) => x.skuId)).size !== items.length)
+      throw new Error('Выберите разные товары');
     return {
       kind,
       payload: { customerId: field(values, 'customer'), items, effectiveDate },
-      summary: `${field(values, 'customerLabel')} · ${values
-        .getAll('shipmentRow')
-        .map(
-          (id) =>
-            `${field(values, `batch-${id}Label`)}: ${kg(weight(values, `weight-${id}`))}`,
-        )
-        .join('; ')}`,
+      summary:
+        field(values, 'customerLabel') +
+        ' · ' +
+        ids
+          .map(
+            (id) =>
+              field(values, 'sku-' + id + 'Label') +
+              ' × ' +
+              field(values, 'packs-' + id) +
+              ' пач.',
+          )
+          .join('; '),
     };
   }
   if (kind === 'WRITE_OFF') {
@@ -287,16 +319,19 @@ function makeDocument(
       summary: `${field(values, 'batchLabel')} · ${kg(quantity)}. Причина: ${reason}`,
     };
   }
+  const batchNumber = field(values, 'batchNumber').trim() || undefined;
+  const batchSummary = batchNumber ? ' · партия ' + batchNumber : '';
   if (kind === 'RECEIPT')
     return {
       kind,
       payload: {
+        batchNumber,
         materialTypeId: field(values, 'material'),
         supplierId: field(values, 'supplier'),
         weight: weight(values, 'weight'),
         effectiveDate,
       },
-      summary: `${field(values, 'materialLabel')} · ${kg(weight(values, 'weight'))} · ${field(values, 'supplierLabel')}`,
+      summary: `${field(values, 'materialLabel')} · ${kg(weight(values, 'weight'))} · ${field(values, 'supplierLabel')}${batchSummary}`,
     };
   const consumed = weight(values, 'weight');
   const produced = weight(values, 'output');
@@ -305,6 +340,7 @@ function makeDocument(
   return {
     kind,
     payload: {
+      batchNumber,
       inputs: [{ batchId: field(values, 'batch'), weight: consumed }],
       outputs: [
         {
@@ -314,11 +350,52 @@ function makeDocument(
       ],
       effectiveDate,
     },
-    summary: `${field(values, 'batchLabel')} · расход ${kg(consumed)} · ${field(values, 'productLabel')} · выпуск ${kg(produced)}`,
+    summary: `${field(values, 'batchLabel')} · расход ${kg(consumed)} · ${field(values, 'productLabel')} · выпуск ${kg(produced)}${batchSummary}`,
   };
 }
 
-export function ExpenseForm({ kind }: { kind: 'SHIPMENT' | 'WRITE_OFF' }) {
+function ExpenseFields({ only }: { only?: Batch['kind'] }) {
+  const fields = useContext(DraftInput);
+  const saved = new URLSearchParams(fields).get('batchKind');
+  const [kind, setKind] = useState(
+    only ?? (saved === 'PRODUCT' ? 'PRODUCT' : 'RAW'),
+  );
+  return (
+    <>
+      {only ? (
+        <input type="hidden" name="batchKind" value={only} />
+      ) : (
+        <label>
+          Что списать
+          <select
+            name="batchKind"
+            value={kind}
+            onChange={(e) => setKind(e.target.value as Batch['kind'])}
+          >
+            <option value="RAW">Сырьё</option>
+            <option value="PRODUCT">Сушёная продукция</option>
+          </select>
+        </label>
+      )}
+      <DraftInput.Provider value={kind === saved ? fields : []}>
+        {kind === 'RAW' ? (
+          <RawSelection />
+        ) : (
+          <BatchChoice kind="PRODUCT" label="Сушёная продукция" name="batch" />
+        )}
+      </DraftInput.Provider>
+      <Weight />
+      <Reason />
+    </>
+  );
+}
+export function ExpenseForm({
+  kind,
+  only,
+}: {
+  only?: Batch['kind'];
+  kind: 'SHIPMENT' | 'WRITE_OFF';
+}) {
   return (
     <PostingForm
       mode={kind === 'SHIPMENT' ? 'shipments' : 'write-offs'}
@@ -329,7 +406,11 @@ export function ExpenseForm({ kind }: { kind: 'SHIPMENT' | 'WRITE_OFF' }) {
         return { body: document.payload, summary: document.summary };
       }}
     >
-      <DocumentFields kind={kind} />
+      {kind === 'WRITE_OFF' ? (
+        <ExpenseFields only={only} />
+      ) : (
+        <ShipmentFields />
+      )}
     </PostingForm>
   );
 }
@@ -392,11 +473,13 @@ export function BackdateForm() {
 
 type Line = { batchId: string; weight: string };
 type Original = {
+  legacy?: boolean;
+  legacySummary?: string;
   number: string;
   labels: Record<string, string>;
   inactive: string[];
   batchKind?: Batch['kind'];
-  document: { payload: { effectiveDate: string } } & (
+  document: { payload: { effectiveDate: string; batchNumber?: string } } & (
     | {
         kind: 'RECEIPT';
         payload: { supplierId: string; materialTypeId: string; weight: string };
@@ -408,7 +491,13 @@ type Original = {
           outputs: [{ productTypeId: string; weight: string }];
         };
       }
-    | { kind: 'SHIPMENT'; payload: { customerId: string; items: Line[] } }
+    | {
+        kind: 'SHIPMENT';
+        payload: {
+          customerId: string;
+          items: { skuId: string; packs: number }[];
+        };
+      }
     | { kind: 'WRITE_OFF'; payload: Line & { reason: string } }
   );
 };
@@ -421,6 +510,8 @@ function initialFields({ document, labels, batchKind }: Original) {
   function amount(name: string, value: string) {
     values.set(name, value.replace('.', ','));
   }
+  if (document.payload.batchNumber)
+    values.set('batchNumber', document.payload.batchNumber);
   switch (document.kind) {
     case 'RECEIPT':
       select('material', document.payload.materialTypeId);
@@ -440,8 +531,8 @@ function initialFields({ document, labels, batchKind }: Original) {
       select('customer', document.payload.customerId);
       document.payload.items.forEach((item, index) => {
         values.append('shipmentRow', String(index));
-        select('batch-' + index, item.batchId);
-        amount('weight-' + index, item.weight);
+        select('sku-' + index, item.skuId);
+        values.set('packs-' + index, String(item.packs));
       });
       break;
     case 'WRITE_OFF':
@@ -507,12 +598,21 @@ function EditOriginal({ id, cancel }: { id: string; cancel: boolean }) {
       <p role="status">Загружаем документ…</p>
     );
   }
+  if (source.legacy && !cancel)
+    return (
+      <p>
+        В старом документе отсутствуют сведения о пачках. Доступна только полная
+        отмена. <Link to="/admin/corrections">К журналу</Link>
+      </p>
+    );
   const initial = initialFields(source);
   const {
     kind,
     payload: { effectiveDate },
   } = source.document;
-  const before = makeDocument(kind, initial, effectiveDate, true).summary;
+  const before = source.legacy
+    ? source.legacySummary
+    : makeDocument(kind, initial, effectiveDate, true).summary;
   return (
     <PostingForm
       mode="corrections"
@@ -724,16 +824,22 @@ function DocumentRows({
             cell: (row) => ('items' in row ? row.customerSnapshot : row.reason),
           },
           {
-            label: 'Партии',
+            label: kind === 'shipments' ? 'Товары' : 'Запас',
             cell: (row) =>
               'items' in row ? (
                 <ul className="table-lines">
                   {row.items.map((item) => (
-                    <li key={item.batchId}>
+                    <li key={item.id}>
                       <Link to={`/product-batches/${item.batchId}`}>
                         {item.batchSnapshot}
                       </Link>{' '}
-                      · {item.productSnapshot} · {kg(item.weight)}
+                      {item.article && (
+                        <>
+                          {item.article} · {item.skuName} · {item.packs} ×{' '}
+                          {item.packGrams} г
+                        </>
+                      )}{' '}
+                      · {kg(item.weight)}
                     </li>
                   ))}
                 </ul>

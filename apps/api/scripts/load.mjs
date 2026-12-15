@@ -61,7 +61,7 @@ async function scenario() {
         displayName: 'Load ' + i,
         passwordHash: await hashPassword(password),
         mustChangePassword: false,
-        roles: { create: roleLinks(['P', 'S', 'B']) },
+        roles: { create: roleLinks(['P', 'S', 'A']) },
       },
     });
     const res = await call(i, 'auth/login', { login, password });
@@ -84,12 +84,25 @@ async function scenario() {
   const shipment = (i, batches, customer = customerId) =>
     call(i, 'shipments', {
       customerId: customer,
-      items: batches.map((b) => ({ batchId: b.id, weight: '0.001' })),
+      items: batches.map((b) => ({ skuId: b.id, packs: 1 })),
     });
   if (mode === 'init') {
     const materialTypeId = await entry(db.materialType),
       supplierId = await entry(db.supplier),
       productTypeId = await entry(db.productType);
+    await db.materialType.update({
+      where: { id: materialTypeId },
+      data: { productTypeId },
+    });
+    await db.sku.createMany({
+      data: Array.from({ length: 1000 }, (_, n) => ({
+        productTypeId,
+        code: 'load-' + n,
+        article: 'load-' + n,
+        name: 'load-' + n,
+        packGrams: 1,
+      })),
+    });
     const raw = (
       await call(0, 'receipts', {
         materialTypeId,
@@ -103,9 +116,9 @@ async function scenario() {
         outputs: [{ productTypeId, weight: '19.000' }],
       });
   } else {
-    const products = await db.batch.findMany({
-      where: { kind: 'PRODUCT' },
-      orderBy: { number: 'asc' },
+    const products = await db.sku.findMany({
+      where: { code: { startsWith: 'load-' } },
+      orderBy: { article: 'asc' },
     });
     if (products.length !== 1000) throw Error('init first');
     const block = (i) => products.slice(i * 100, i * 100 + 100);

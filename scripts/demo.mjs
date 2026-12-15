@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module';
 import process from 'node:process';
 import console from 'node:console';
 import { URL } from 'node:url';
@@ -71,7 +72,6 @@ async function activate(login, temp) {
   for (const [login, role, name] of [
     ['production', 'P', 'Демо производство'],
     ['shipping', 'S', 'Демо отгрузки'],
-    ['accounting', 'B', 'Демо бухгалтерия'],
   ]) {
     const u = await api(
       '/users',
@@ -86,20 +86,54 @@ async function activate(login, temp) {
       list.push((await api('/directories/' + path, { name }, a)).id);
     return list;
   }
-  const m = await ids('material-types', [
+  const materials = [
     'Курица',
     'Говядина',
     'Индейка',
     'Рыба',
     'Кукуруза',
     'Овощная смесь',
-  ]);
-  const p = await ids('product-types', [
-    'Сухой корм для собак',
-    'Влажный корм для собак',
-    'Сухой корм для кошек',
-    'Влажный корм для кошек',
-  ]);
+  ];
+  const p = await ids(
+    'product-types',
+    materials.map((name) => name + ' · сушка'),
+  );
+  const m = [];
+  for (const [index, name] of materials.entries())
+    m.push(
+      (
+        await api(
+          '/directories/material-types',
+          { name, productTypeId: p[index] },
+          a,
+        )
+      ).id,
+    );
+  const { PrismaClient } = createRequire(
+    new URL('../apps/api/package.json', import.meta.url),
+  )('@prisma/client');
+  const owner = new PrismaClient();
+  const sku = [];
+  try {
+    for (const [index, productTypeId] of p.entries()) {
+      const code = 'demo-00' + index;
+      sku.push(
+        (
+          await owner.sku.create({
+            data: {
+              name: materials[index] + ' 250 г',
+              code,
+              article: code,
+              productTypeId,
+              packGrams: 250,
+            },
+          })
+        ).id,
+      );
+    }
+  } finally {
+    await owner.$disconnect();
+  }
   const s = await ids('suppliers', [
     'Демо · Птичий двор',
     'Демо · Мясной ряд',
@@ -133,12 +167,10 @@ async function activate(login, temp) {
     ],
     outputs: [{ productTypeId: p[3], weight: '155.625' }],
   });
-  const earlierBatch = earlierRun.balances.find((batch) =>
-    batch.number.startsWith('Г-'),
-  );
+  const earlierBatch = earlierRun.balances[1];
   await historical('SHIPMENT', day(-8), {
     customerId: c[2],
-    items: [{ batchId: earlierBatch.batchId, weight: '72.500' }],
+    items: [{ skuId: sku[3], packs: 290 }],
   });
   const initialWriteOff = await historical('WRITE_OFF', day(-7), {
     batchId: earlierBatch.batchId,
@@ -202,16 +234,10 @@ async function activate(login, temp) {
       act.P,
       true,
     );
-    out.push(r.balances.find((b) => b.number.startsWith('Г-')));
+    out.push(r.balances[1]);
   }
   for (const [i, rows] of [
-    [
-      0,
-      [
-        [0, '24.500'],
-        [4, '20.250'],
-      ],
-    ],
+    [0, [[0, '44.750']]],
     [
       1,
       [
@@ -231,7 +257,10 @@ async function activate(login, temp) {
       '/shipments',
       {
         customerId: c[i],
-        items: rows.map(([j, weight]) => ({ batchId: out[j].batchId, weight })),
+        items: rows.map(([j, weight]) => ({
+          skuId: sku[p.indexOf(out[j].batchId)],
+          packs: Number(weight) * 4,
+        })),
       },
       act.S,
       true,
@@ -245,13 +274,13 @@ async function activate(login, temp) {
     await api(
       '/write-offs',
       { batchId: b.batchId, weight: w, reason },
-      act.P,
+      b === raw[4] ? act.P : act.S,
       true,
     );
   }
-  const balances = await api('/reports/balances', null, act.B);
-  const shipments = await api('/reports/shipments', null, act.B);
-  const writeOffs = await api('/reports/write-offs', null, act.B);
+  const balances = await api('/reports/balances', null, a);
+  const shipments = await api('/reports/shipments', null, a);
+  const writeOffs = await api('/reports/write-offs', null, a);
   console.log(
     `DEMO: ${balances.total} партий, ${shipments.total} строк отгрузки, ${writeOffs.total} строк списания и сторно`,
   );

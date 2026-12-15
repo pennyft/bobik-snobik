@@ -10,23 +10,24 @@ import {
 
 const id = 'e13bab07-442a-4702-86f5-e15ec0251a10';
 it('validates reasons and prevents duplicate or oversized shipment items', () => {
-  const item = { batchId: id, weight: '0.001' };
+  const item = { skuId: id, packs: 1 };
   expect(
     shipmentBody.safeParse({ customerId: id, items: [item] }).success,
   ).toBe(true);
   expect(
     shipmentBody.safeParse({
       customerId: id,
-      items: [item, { ...item, batchId: id.toUpperCase() }],
+      items: [item, { ...item, skuId: id.toUpperCase() }],
     }).success,
   ).toBe(false);
   expect(
     shipmentBody.safeParse({ customerId: id, items: Array(101).fill(item) })
       .success,
   ).toBe(false);
-  expect(writeOffBody.safeParse({ ...item, reason: '   ' }).success).toBe(
-    false,
-  );
+  expect(
+    writeOffBody.safeParse({ batchId: id, weight: '0.001', reason: '   ' })
+      .success,
+  ).toBe(false);
   expect(
     correctionBody.safeParse({ originalOperationId: id, reason: ' '.repeat(6) })
       .success,

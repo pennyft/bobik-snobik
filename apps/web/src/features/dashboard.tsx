@@ -7,7 +7,6 @@ import {
   History,
   Layers3,
   MinusSquare,
-  Package,
   Plus,
   Settings2,
   Truck,
@@ -17,7 +16,6 @@ import {
   DataTable,
   NavigationTile,
   SectionHeading,
-  permissions,
 } from '../components/workspace';
 import { api, type Page, type Role } from '../lib/api';
 import { displayDate, kg, type Batch } from './inventory';
@@ -27,7 +25,6 @@ const headings: Record<Role, string> = {
   A: 'Администрирование',
   P: 'Производство',
   S: 'Отгрузки',
-  B: 'Бухгалтерия',
 };
 const names: Record<string, string> = {
   RECEIPT: 'Приём',
@@ -57,18 +54,11 @@ const productStock = {
   label: 'Проверить остатки',
   icon: Layers3,
 };
-const rawStock = { to: '/raw-batches', label: 'Остатки сырья', icon: Package };
-const productionHistory = {
-  to: '/production',
-  label: 'История выпуска',
-  icon: Factory,
-};
 const shippingHistory = {
   to: '/shipments',
   label: 'История отгрузок',
   icon: History,
 };
-const audit = { to: '/audit', label: 'Аудит', icon: ClipboardList };
 const reports = {
   to: '/reports',
   label: 'Сформировать отчёт',
@@ -171,7 +161,7 @@ function StockPreview({ kind }: { kind: Batch['kind'] }) {
             <Link to={`${to}/${batch.id}`}>
               <span>
                 {batch.name}
-                <small>{batch.number}</small>
+                {raw && <small>{batch.number}</small>}
               </span>
               <strong className="numeric">{kg(batch.quantity)}</strong>
             </Link>
@@ -256,31 +246,23 @@ function Recent({ sales }: { sales: boolean }) {
   );
 }
 
-export function Dashboard({ role, roles }: { role: Role; roles: Role[] }) {
-  const access = permissions(roles);
-  const adminActions = [
-    ...(access.production ? [receipt, production] : []),
-    ...(access.shipping ? [shipment] : []),
-    ...(access.production ? [writeOff] : []),
-  ];
+export function Dashboard({ role }: { role: Role; roles: Role[] }) {
   const actions =
     role === 'A'
-      ? adminActions.length
-        ? adminActions
-        : [reports, correction, backdate, users, directories]
+      ? [
+          receipt,
+          production,
+          shipment,
+          writeOff,
+          reports,
+          correction,
+          backdate,
+          users,
+          directories,
+        ]
       : role === 'P'
         ? [receipt, production, writeOff, productStock]
-        : role === 'S'
-          ? [shipment, productStock, shippingHistory]
-          : [
-              reports,
-              rawStock,
-              productStock,
-              productionHistory,
-              shippingHistory,
-              audit,
-            ];
-
+        : [shipment, writeOff, productStock, shippingHistory];
   const [primary, ...shortcuts] = actions;
   return (
     <div className={`dashboard dashboard-${role}`}>

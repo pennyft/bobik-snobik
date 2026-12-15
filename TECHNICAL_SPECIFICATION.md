@@ -45,24 +45,20 @@ Inter с кириллицей, локально размещённые шриф�
 Каждый экран: loading, empty, error, forbidden, offline; сохранять введённые значения в памяти формы при ошибке и локальный черновик согласно разделу 11, не отправлять автоматически. После успешного ответа показать номер операции и актуальный остаток. При неопределённом результате сети показать «Проверяем статус операции», повторять только с тем же ключом идемпотентности. Не показывать успех до подтверждения сервера. На мобильных учитывать safe-area и клавиатуру.
 
 ## 3. Роли и права (RBAC)
-P — производство; S — отгрузки; B — бухгалтер; A — администратор. Права объединяются при нескольких ролях. Запрет по умолчанию; проверки на сервере для каждого маршрута и объекта, UI не является защитой.
+Права P, S и A объединяются. Сервер проверяет доступ для каждого запроса и объекта. По умолчанию доступ запрещён.
 
-| Действие | P | S | B | A |
-|---|---|---|---|---|
-| Приём и выпуск | да | нет | чтение | чтение |
-| Остатки сырья | да | нет | да | да |
-| Остатки продукции | да | да | да | да |
-| Отгрузки и получатели | нет | да | чтение | чтение |
-| Списание сырья/продукции | да | нет | чтение | чтение |
-| Отчёты и полный аудит | нет | нет | да | да |
-| Справочники | необходимые для операций | необходимые для операций | чтение | управление |
-| Пользователи и роли | нет | нет | нет | да |
-| Корректировки и задняя дата | нет | нет | нет | да |
+| Действие | P Производство | S Отгрузка | A Администратор |
+|---|---|---|---|
+| Приём, сырьё, выпуск, списание сырья | да | нет | да |
+| Остатки сушёной продукции | да | да | да |
+| Отгрузка, получатели, списание продукции, доставка | нет | да | да |
+| Отчёты, экспорт, аудит, сотрудники, корректировки, задняя дата | нет | нет | да |
+| Справочники | чтение по роли | чтение по роли | управление |
 
-Администратор для обычных производственных операций получает соответствующую роль дополнительно. Производство видит остаток готовой продукции, но не сведения об отгрузках/получателях; API и история должны фильтровать поля и события. Отгрузки не видят сырьё и производственные детали. Бухгалтер не меняет учётные записи. Никто через приложение не удаляет проведённые операции. Нельзя блокировать последнего активного администратора или лишать его роли. Изменения прав и блокировка немедленно инвалидируют сессии.
+История фильтруется по разрешённым операциям. Удаление проведённых документов запрещено. Подтверждение доставки запланировано на этап 3.
 
 ## 4. User Stories и критерии приёмки
-Каждая строка — самостоятельная история и проверяемый критерий. Для всех операций дополнительно действуют RBAC, аудит, валидация, атомарность, идемпотентность и обработка сетевых ошибок. P/S/B/A — роли выше; U — любой авторизованный пользователь.
+Каждая строка — самостоятельная история и проверяемый критерий. Для всех операций дополнительно действуют RBAC, аудит, валидация, атомарность, идемпотентность и обработка сетевых ошибок. P/S/A — роли выше; U — любой авторизованный пользователь.
 
 | ID | Как пользователь, я хочу… | Acceptance criteria |
 |---|---|---|
@@ -73,36 +69,36 @@ P — производство; S — отгрузки; B — бухгалтер
 | US-005 A | сбросить пароль | временный пароль, обязательная смена, аудит без секрета |
 | US-006 P | принять сырьё | положительный вес, активные справочники; партия и движение созданы атомарно |
 | US-007 P | указать поставщика, вид, вес, дату | обязательные поля валидируются; дата ограничена правилами |
-| US-008 P | получить номер партии | уникальный серверный номер С-000001, не переиспользуется |
+| US-008 P | указать номер партии | одинаковый номер у того же вида пополняет партию отдельным документом |
 | US-009 P | видеть партии сырья | пагинация, поиск по номеру/виду, остаток и статус |
 | US-010 P | открыть партию | данные приёма, разрешённая история и остаток |
 | US-011 P | выбрать сырьё для выпуска | доступны активные партии с остатком; вес проверяется повторно сервером |
 | US-012 P | указать расход сырья | вес >0 и не выше остатка; при ошибке ничего не записано |
-| US-013 P | указать выпуск продукции | активный вид, положительный вес не больше расхода сырья, уникальная выходная партия |
+| US-013 P | указать выпуск продукции | активный вид, положительный вес не больше расхода сырья, номер выпуска в истории |
 | US-014 P | связать выпуск с сырьём | связи сохраняются через production run, доступна трассировка |
 | US-015 P | провести выпуск | входы и выходы, остатки, аудит в одной транзакции |
 | US-016 P | видеть историю выпуска | фильтры даты и партии, без отгрузочных данных |
-| US-017 S | видеть готовую продукцию | список доступных партий и текущие остатки |
-| US-018 S | выбрать несколько партий | одна отгрузка содержит ≥1 строки, дубли партий отклонены |
-| US-019 S | указать получателя и вес | активный получатель, валидные веса и дата |
-| US-020 S | отгрузить часть партии | остаток уменьшается ровно на вес |
+| US-017 S | видеть готовую продукцию | единый остаток каждого вида |
+| US-018 S | выбрать товары | строки номенклатуры с количеством пачек |
+| US-019 S | указать получателя | действующий получатель, вес рассчитан сервером |
+| US-020 S | отгрузить часть запаса | вес всех строк одного вида уменьшает его общий остаток |
 | US-021 S | не допустить превышения остатка | 400 кг при 300 кг отклоняются; вся многострочная операция откатывается |
 | US-022 S | видеть историю отгрузок | фильтр периода/получателя/номера |
 | US-023 P | списать сырьё | положительный вес и причина; остаток уменьшается |
-| US-024 P | списать продукцию | аналогично; превышение остатка отклоняется |
-| US-025 P | указать причину списания | непустая строка, до 500 символов, сохраняется в истории |
+| US-024 S | списать продукцию | аналогично; превышение остатка отклоняется |
+| US-025 P/S | указать причину списания | непустая строка, до 500 символов, сохраняется в истории |
 | US-026 U | видеть актуальный остаток | только разрешённые категории; сервер — источник истины |
 | US-027 U | видеть статус партии | статус вычисляется по правилам раздела 5 |
-| US-028 B/A | проследить цепочку партии | поставщик → входы → выпуск → отгрузки → получатели, без циклов |
+| US-028 A | проследить выпуск | приёмки и поставщики → партия сырья → выпуски → общий запас вида без распределения по отгрузкам |
 | US-029 U | искать и фильтровать партии | поиск/фильтры работают с пагинацией и правами |
-| US-030 B | получить остатки на дату | сумма движений до конца выбранного дня по Минску |
-| US-031 B | получить движение партии | хронология, веса, номера, авторы, корректировки |
-| US-032 B | получить отгрузки за период | строки и итоги по получателям, фильтры включительны по дням |
-| US-033 B | получить списания за период | тип партии, причина, вес, автор, итоги |
-| US-034 B | видеть аудит | фильтр сотрудника, даты, действия; нет изменения записей |
-| US-035 B | экспортировать XLSX | файл соответствует фильтрам, итоги совпадают, формулы из ввода не исполняются |
-| US-036 B | экспортировать PDF | кириллица, повтор заголовков таблиц, период и страницы |
-| US-037 B | работать на ПК | таблицы и фильтры доступны с клавиатуры, экспорт работает |
+| US-030 A | получить остатки на дату | сумма движений до конца выбранного дня по Минску |
+| US-031 A | получить движение партии | хронология, веса, номера, авторы, корректировки |
+| US-032 A | получить отгрузки за период | строки и итоги по получателям, фильтры включительны по дням |
+| US-033 A | получить списания за период | тип партии, причина, вес, автор, итоги |
+| US-034 A | видеть аудит | фильтр сотрудника, даты, действия; нет изменения записей |
+| US-035 A | экспортировать XLSX | файл соответствует фильтрам, итоги совпадают, формулы из ввода не исполняются |
+| US-036 A | экспортировать PDF | кириллица, повтор заголовков таблиц, период и страницы |
+| US-037 A | работать на ПК | таблицы и фильтры доступны с клавиатуры, экспорт работает |
 | US-038 A | создать сотрудника | уникальный логин, ≥1 роль, временный пароль |
 | US-039 A | назначить несколько ролей | объединение прав, аудит, отзыв сессий |
 | US-040 A | заблокировать сотрудника | вход и существующие сессии запрещены, история сохранена |
@@ -125,16 +121,17 @@ P — производство; S — отгрузки; B — бухгалтер
 | US-057 U | открыть уведомление | переход в разрешённый раздел после проверки сессии |
 | US-058 A | восстановить систему | документированное восстановление проверено на отдельной БД |
 
-US-056 — предложенный минимальный сценарий push, получателей и события подтвердить до релиза. Бухгалтерские отчёты не являются бухгалтерским финансовым учётом.
+US-056 — предложенный минимальный сценарий push, получателей и события подтвердить до релиза. Складские отчёты не заменяют финансовый учёт.
 
 ## 5. Бизнес-правила и алгоритмы
 - Вес хранить NUMERIC(15,3) в кг; в API передавать строкой с точкой, использовать Decimal (Prisma.Decimal), не JS Number для арифметики. Ввод с запятой нормализовать; >3 дробных знаков отклонять, не округлять молча. Ноль/отрицательный вес операции запрещён.
 - Приём: +сырьё. Производство: −входное сырьё, +выходная продукция. Отгрузка: −продукция. Списание: −соответствующая партия. Вес выпуска больше нуля и не превышает фактический расход сырья. Сравнение выполняется в целых граммах. Правило действует в форме и API, включая заднюю дату и замену выпуска при корректировке. Разница уже отражена расходом сырья и не создаёт отдельного списания.
 - Источник истины — append-only stock_movements. stock_balances — транзакционная проекция текущих остатков, сверяемая с суммой движений. Не редактировать остаток напрямую. Ограничение БД balance >=0.
 - Сырьё: «Принята» при полном исходном остатке без чистого расхода, «В работе» при частичном расходе/списании, «Израсходована» при нуле. Продукция: «На складе» при >0; при нуле отображать «Отгружена» только если остаток исчерпан отгрузками, иначе «Остаток исчерпан» (предлагаемое уточнение исходного ТЗ, согласовать). Статус вычисляется, не редактируется.
-- Номера С-/Г- с последовательностями PostgreSQL, уникальные, пропуски допустимы. UUID — внутренние идентификаторы.
+- V1.1. Номер партии приёмки и выпуска вводится вручную. При отсутствии номера оставлена серверная нумерация С-/Г-. Уникальна только пара вида сырья и номера партии. Поставщик, сотрудник, вес, дата и UUID принадлежат отдельному документу поступления.
+- Сырьё имеет единственный разрешённый вид сушёной продукции. До подтверждения связи выпуск запрещён. Выпуск расходует конкретную партию сырья и увеличивает общий остаток вида. Номер выпуска остаётся в документе. Фасовка при отгрузке, вес строки равен числу пачек × массе пачки в граммах. Нет FIFO, остатков по артикулам и выбора партий выпуска при расходе.
 - Время created_at — серверное UTC; effective_date — хозяйственная дата Europe/Minsk. Обычные сотрудники проводят текущим днём, A может выбрать прошлую дату. Будущая дата запрещена. Исторический отчёт учитывает effective_date, может измениться после корректировки; аудит фиксирует реальное время. Для проверки истории упорядочить движения по effective_date, created_at, id; агрегировать движения одной операции на партию. При задней дате проверять все последующие префиксные остатки и дату возникновения партии, не только текущий баланс. Запретить дату выхода раньше входных партий. При изменении исходных операций с зависимыми движениями отклонять небезопасную корректировку.
-- Корректировка V1: полное сторно исходной операции и при необходимости новая правильная операция в одной транзакции, с причиной и ссылкой; повторное сторно запрещено. Сторно выпуска/приёма при наличии зависимых операций отклонять до их корректировки; не переписывать историю и связи. Нельзя исправить операцию простым UPDATE. Дату сторно по умолчанию ставить текущую; ретроспективную корректировку разрешать A с проверкой истории. Отчёты включают сторно явно.
+- Корректировка V1: полное сторно исходной операции и при необходимости новая правильная операция в одной транзакции, с причиной и ссылкой; повторное сторно запрещено. Отмена и замена проверяют всю историю по складскому ключу, включая промежуточное состояние после сторно. При недостатке остатка отклонить транзакцию, не переписывать историю и связи. Нельзя исправить операцию простым UPDATE. Дату сторно по умолчанию ставить текущую; ретроспективную корректировку разрешать A с проверкой истории. Отчёты включают сторно явно.
 - Справочники архивируются, исторические ссылки сохраняются; сохранять исторические наименования в документах/снимках операции, чтобы переименование не меняло старые отчёты.
 - Несколько входов/выходов: схема поддерживает 1..N; пока UI и сервер V1 ограничены одной входной и одной выходной партией до подтверждения заказчиком. Не включать смешивание автоматически. Отгрузка 1..N согласована, максимум 100 строк как технический предел.
 
@@ -188,13 +185,15 @@ README.md
 | roles / user_roles | role code UNIQUE; composite PK user_id, role_id |
 | sessions | token_hash UNIQUE, user_id, expires_at, last_seen_at, revoked_at; индекс expiry |
 | material_types / product_types / suppliers / customers | id, name, active, created_at; нормализованная уникальность имени по типу |
-| batches | id, kind RAW/PRODUCT, number UNIQUE, material_type_id или product_type_id (CHECK ровно один по kind), effective_date, created_at |
-| receipts | id, batch_id UNIQUE, supplier_id, weight, effective_date, actor_id, snapshots |
-| production_runs | id, number UNIQUE, effective_date, actor_id |
-| production_inputs | run_id, batch_id, weight; UNIQUE(run_id,batch_id), RAW |
-| production_outputs | run_id, batch_id UNIQUE, weight, PRODUCT |
-| shipments | id, number UNIQUE, customer_id, effective_date, actor_id, customer_snapshot |
-| shipment_items | shipment_id, batch_id, weight; UNIQUE(shipment_id,batch_id), PRODUCT |
+| partners | идентификатор контрагента, независимые связи с suppliers и customers |
+| skus | код, строковый артикул, имя, бренд при наличии, вес пачки в граммах, вид продукции |
+| batches | складской ключ для RAW по material_type_id и number, для PRODUCT по product_type_id. Исторические партии V1 исключены из текущей проекции |
+| receipts | operation_id, batch_id, supplier_id, weight, снимки названий |
+| production_runs | operation_id, number |
+| production_inputs | run_id, batch_id, weight, RAW |
+| production_outputs | run_id, batch_id, weight, номер выпуска, PRODUCT |
+| shipments | operation_id, number, customer_id, customer_snapshot, SHIPPED или DELIVERED |
+| shipment_items | shipment_id, batch_id, sku_id, article, sku_name, packs, pack_grams, weight. Для V1 данные фасовки отсутствуют |
 | write_offs | id, batch_id, weight, reason, effective_date, actor_id |
 | operations | id, kind, effective_date, created_at, actor_id; единый идентификатор для документов и движений |
 | corrections | operation_id PK/FK, original_operation_id UNIQUE, reason, replacement_operation_id nullable |
@@ -227,22 +226,23 @@ JSON UTF-8; same-origin cookies. Списки: page (>=1), pageSize (default 25,
 | GET /batches | U scoped; kind,status,search |
 | GET /batches/:id | U scoped; details |
 | GET /batches/:id/history | U scoped; allowed fields/events |
-| POST /receipts | P; materialTypeId,supplierId,weight,effectiveDate? |
-| GET /receipts | P/B/A; filters |
-| POST /production | P; inputs[{batchId,weight}],outputs[{productTypeId,weight}],effectiveDate? |
-| GET /production | P/B/A |
-| POST /shipments | S; customerId,items[{batchId,weight}],effectiveDate? |
-| GET /shipments | S/B/A |
-| POST /write-offs | P; batchId,weight,reason,effectiveDate? |
-| GET /write-offs | P/B/A |
+| POST /receipts | P/A; materialTypeId,supplierId,weight,batchNumber?,effectiveDate? |
+| GET /receipts | P/A; filters |
+| POST /production | P/A; batchNumber?,inputs[{batchId,weight}],outputs[{productTypeId,weight}],effectiveDate? |
+| GET /production | P/A |
+| GET /skus | S/A, действующие товарные позиции |
+| POST /shipments | S/A; customerId,items[{skuId,packs}],effectiveDate? |
+| GET /shipments | S/A |
+| POST /write-offs | P/S/A по типу; batchId,weight,reason,effectiveDate? |
+| GET /write-offs | P/S/A по типу |
 | POST /corrections/preview | A; originalOperationId,reason,effectiveDate,replacement?; nonbinding preview |
 | POST /corrections | A; same payload, full revalidation |
 | POST /admin/operations | A; kind + validated payload for backdated posting, audit |
-| GET /reports/:type | B/A; balances, batch-movement, shipments, write-offs, audit |
-| GET /reports/:type/export | B/A; format=xlsx/pdf and same filters |
-| GET /reports/combined | B/A; `sections` через запятую, обязательные `dateFrom` и `dateTo`, необязательные `productTypeId`, `batchId`, `supplierId`, `customerId` |
-| GET /reports/combined/export | B/A; те же условия и `format=xlsx\|pdf` |
-| GET /audit | B/A; actor,action,date filters |
+| GET /reports/:type | A; balances, batch-movement, shipments, write-offs, audit |
+| GET /reports/:type/export | A; format=xlsx/pdf and same filters |
+| GET /reports/combined | A; `sections` через запятую, обязательные `dateFrom` и `dateTo`, необязательные `productTypeId`, `batchId`, `supplierId`, `customerId` |
+| GET /reports/combined/export | A; те же условия и `format=xlsx\|pdf` |
+| GET /audit | A; actor,action,date filters |
 | GET /operations/by-key/:key | U; own committed operation only |
 | GET /push/public-key | U; VAPID public key |
 | POST /push/subscriptions | U; endpoint,keys |
@@ -305,7 +305,7 @@ Unit: decimal, status, validation, RBAC, dates, correction rules. Integration wi
 
 Дополнительные обязательные тесты: отключение WAN при работающем LAN/DNS/TLS; полная потеря API; сохранение черновика и восстановление после онлайн-входа; конфликт остатков после восстановления; обрыв ответа после commit; смена аккаунта, отзыв прав, отказ IndexedDB, обновление service worker с черновиком; отсутствие внешних ресурсов при LAN-only. Проверить на реальных iOS/Android.
 
-Golden scenario: receive 3000 kg raw С-000001; consume 3000, produce 500 kg Г-000001; ship 200 → 300; attempt 400 rejected; write off 5 → 295. Report matches ledger and author/date. Additional tests: two 200 shipments against 300 → one success; multi-line shipment with one invalid line → no changes; duplicate key → one document; backdated expense that causes historical negative → reject; correction with downstream dependency → reject; accountant POST → 403; P cannot read customer even via direct API.
+Golden scenario: receive 3000 kg raw С-000001; consume 3000, produce 500 kg Г-000001; ship 200 → 300; attempt 400 rejected; write off 5 → 295. Report matches ledger and author/date. Additional tests: two 200 shipments against 300 → one success; multi-line shipment with one invalid line → no changes; duplicate key → one document; backdated expense that causes historical negative → reject; correction with downstream dependency → reject; unauthorized role POST → 403; P cannot read customer even via direct API.
 
 ## 15. Implementation roadmap and Definition of Done
 M0 scaffold monorepo, version pins, compose dev, lint/typecheck/test scripts, README, ADRs. M1 schema/migrations, auth/RBAC, admin and directories. M2 ledger/receipt/production with transaction tests. M3 shipments/write-offs/corrections/history. M4 reports/export/audit. M5 responsive UI/PWA/push/offline drafts and LAN/WAN tests. M6 security, concurrency/load, device tests, backup/restore, production images/runbooks. M7 customer deployment after inspection and approval. Each milestone includes frontend + backend integration where applicable, tests, docs and reproducible commands; no fake data in production. CI on PR: frozen install, lint, typecheck, unit, integration with Postgres, build, E2E; no automatic customer deploy without approval. Done means acceptance criteria pass, migrations reproducible, permissions verified, no unresolved critical defects, docs updated. Record actual test results, not invented passes.
@@ -316,4 +316,13 @@ M0 scaffold monorepo, version pins, compose dev, lint/typecheck/test scripts, RE
 - Proposed push events/recipients, session lifetime, status at zero after write-off, correction restrictions, historical reporting semantics, backup RPO/RTO, export templates and load targets require customer acceptance. Defaults above allow development; document them as provisional.
 - Confirm whether customer accepts PWA instead of APK, remote access method, actual hardware/OS, responsible administrator, network/domain, backup location, support responsibilities. No server changes before approval.
 - Original budget 1000 BYN development and 4–8 weeks was for Android scope; PWA, offline drafts, multi-role, multi-line shipments, push and hardened deployment change scope. Re-estimate before promising price/date; no assumption of free maintenance.
-- Report columns/layout to be agreed with accountant; use preliminary fields from US-030–036 until then. No financial/inventory valuation requirements supplied.
+- Report columns/layout to be agreed with administrator; use preliminary fields from US-030–036 until then. No financial/inventory valuation requirements supplied.
+
+## Очерёдность V1.1
+
+1. Фундамент модели, перенос данных, журнал и сверка, роли, справочники, импорт и минимальная совместимость API и форм.
+2. Приёмка, выпуск, складские экраны и списания.
+3. Отгрузка по номенклатуре и пачкам, статусы «Отгружено» и «Доставлено».
+4. Корректировки, поиск, форматирование веса, отчётность и итоговые проверки.
+
+Записи без подтверждённой связи сырья сохраняются до уточнения. Прежние отгрузки сохраняют фактический вес и исходные ссылки без вымышленных упаковок. Новые документы фиксируют снимок товара и результат серверного расчёта. Процедура перехода и правила загрузки описаны в README.

@@ -24,9 +24,9 @@ import { labels } from '../features/access/forms';
 
 export function permissions(roles: Role[]) {
   const admin = roles.includes('A');
-  const production = roles.includes('P');
-  const shipping = roles.includes('S');
-  const audit = admin || roles.includes('B');
+  const production = admin || roles.includes('P');
+  const shipping = admin || roles.includes('S');
+  const audit = admin;
   return {
     admin,
     production,
@@ -111,9 +111,9 @@ function BackLink() {
   );
 }
 
-const priority: Role[] = ['A', 'P', 'S', 'B'];
+const priority: Role[] = ['A', 'P', 'S'];
 export const defaultRole = (roles: Role[]) =>
-  priority.find((role) => roles.includes(role)) ?? 'B';
+  priority.find((role) => roles.includes(role)) ?? 'P';
 
 export function AppShell({
   account,
@@ -155,7 +155,7 @@ export function AppShell({
     products,
     ...(access.raw ? [production] : []),
     ...(access.shipments ? [shipments] : []),
-    ...(access.raw ? [writeOffs] : []),
+    writeOffs,
   ];
   const admin = [
     ...(access.admin ? [corrections, employees] : []),

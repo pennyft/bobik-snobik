@@ -3,7 +3,13 @@ import type { PrismaClient } from '@prisma/client';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { contract, pageSchema } from '../../app/openapi.js';
-import { ApiError, forbidden, idParams, missing } from '../../lib/http.js';
+import {
+  ApiError,
+  pagination,
+  forbidden,
+  idParams,
+  missing,
+} from '../../lib/http.js';
 import { rolesOf, type Auth } from '../auth/session.js';
 import {
   batchQuery,
@@ -24,6 +30,7 @@ import {
   batchDetail,
   batchHistory,
   canReadProduction,
+  rawGroups,
   listBatches,
   listProduction,
   listReceipts,
@@ -80,6 +87,33 @@ export function registerInventory(
           ),
     );
   };
+  app.get('/raw-stock', contract({ query: pagination }), async (request) => {
+    await requireRead(request);
+    return rawGroups(db, pagination.parse(request.query));
+  });
+  app.get('/skus', contract({ query: pagination }), async (request) => {
+    if (!canReadShipments(await roles(request))) throw forbidden();
+    const { page, pageSize, search } = pagination.parse(request.query);
+    const where = {
+      active: true,
+      productType: { active: true },
+      OR: search
+        ? ['article', 'name', 'code'].map((field) => ({
+            [field]: { contains: search, mode: 'insensitive' },
+          }))
+        : undefined,
+    };
+    const [items, total] = await db.$transaction([
+      db.sku.findMany({
+        where,
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+        orderBy: { article: 'asc' },
+      }),
+      db.sku.count({ where }),
+    ]);
+    return { items, total, page, pageSize };
+  });
   post('/shipments', shipmentBody, (body) => ({
     route: 'shipments',
     body: shipmentBody.parse(body),
@@ -114,8 +148,17 @@ export function registerInventory(
     },
   );
   app.get('/write-offs', contract({ query: datesQuery }), async (request) => {
-    await requireRead(request);
-    return listWriteOffs(db, datesQuery.parse(request.query));
+    const access = await roles(request);
+    if (!access.length) throw forbidden();
+    return listWriteOffs(
+      db,
+      datesQuery.parse(request.query),
+      canReadProduction(access)
+        ? canReadShipments(access)
+          ? undefined
+          : 'RAW'
+        : 'PRODUCT',
+    );
   });
   app.get(
     '/admin/operations',
@@ -214,9 +257,27 @@ export function registerInventory(
         select: { responseBody: true, route: true },
         take: 2,
       });
-      const permitted = records.filter((record) =>
-        rolesOf(user).includes(roleForRoute(record.route as Command['route'])),
-      );
+      const access = rolesOf(user);
+      const permitted = [];
+      for (const record of records) {
+        if (record.route === 'write-offs') {
+          const { operationId } = operationResponse.parse(record.responseBody);
+          const doc = await db.writeOff.findUnique({
+            where: { operationId },
+            include: { batch: true },
+          });
+          if (
+            doc &&
+            (access.includes('A') ||
+              access.includes(doc.batch.kind === 'RAW' ? 'P' : 'S'))
+          )
+            permitted.push(record);
+        } else if (
+          access.includes('A') ||
+          access.includes(roleForRoute(record.route as Command['route']))
+        )
+          permitted.push(record);
+      }
       if (!permitted.length) throw missing();
       if (permitted.length > 1)
         throw new ApiError(

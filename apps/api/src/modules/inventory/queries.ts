@@ -32,15 +32,15 @@ type Batch = {
   effectiveDate: Date;
 };
 const summaries = Prisma.sql`
-  SELECT b.id, b.kind, b.number, b.effective_date AS "effectiveDate",
-    COALESCE(r.material_snapshot, po.product_snapshot, mt.name, pt.name) AS name,
+  SELECT b.id,b.material_type_id AS "materialId",dry.id AS "productId",dry.name AS "productName", b.kind, b.number, COALESCE(r.first_date,po.first_date,b.effective_date) AS "effectiveDate",
+    COALESCE(mt.name,pt.name) AS name,
     sb.quantity,
     CASE
       WHEN b.kind = 'RAW' AND sb.quantity = 0 THEN 'CONSUMED'
       WHEN b.kind = 'RAW' AND sb.quantity = r.weight THEN 'RECEIVED'
       WHEN b.kind = 'RAW' THEN 'IN_PROGRESS'
       WHEN sb.quantity > 0 THEN 'IN_STOCK'
-      WHEN po.weight = -COALESCE((
+      WHEN po.weight > 0 AND po.weight = -COALESCE((
         SELECT sum(sm.delta) FROM stock_movements sm
         JOIN operations o ON o.id = sm.operation_id
         LEFT JOIN corrections c ON c.operation_id = o.id
@@ -50,10 +50,10 @@ const summaries = Prisma.sql`
       ELSE 'DEPLETED'
     END AS status
   FROM batches b JOIN stock_balances sb ON sb.batch_id = b.id
-  LEFT JOIN receipts r ON r.batch_id = b.id
-  LEFT JOIN production_outputs po ON po.batch_id = b.id
+  LEFT JOIN (SELECT batch_id,sum(weight) FILTER (WHERE c.operation_id IS NULL) weight,min(o.effective_date) first_date FROM receipts JOIN operations o ON o.id=receipts.operation_id LEFT JOIN corrections c ON c.original_operation_id=o.id GROUP BY batch_id) r ON r.batch_id=b.id
+  LEFT JOIN (SELECT batch_id,sum(weight) FILTER (WHERE c.operation_id IS NULL) weight,min(o.effective_date) first_date FROM production_outputs JOIN operations o ON o.id=run_id LEFT JOIN corrections c ON c.original_operation_id=o.id GROUP BY batch_id) po ON po.batch_id=b.id
   LEFT JOIN material_types mt ON mt.id = b.material_type_id
-  LEFT JOIN product_types pt ON pt.id = b.product_type_id
+  LEFT JOIN product_types pt ON pt.id = b.product_type_id LEFT JOIN product_types dry ON dry.id=mt.product_type_id AND dry.active
 `;
 const present = (row: Batch) => ({
   ...row,
@@ -79,6 +79,26 @@ const byDate = ({ dateFrom, dateTo }: Dates): Prisma.DateTimeFilter => ({
 const scope = (kind?: 'RAW' | 'PRODUCT') =>
   kind ? Prisma.sql`AND kind = ${kind}::"BatchKind"` : Prisma.empty;
 
+export async function rawGroups(
+  db: PrismaClient,
+  {
+    page,
+    pageSize,
+    search,
+  }: { page: number; pageSize: number; search?: string },
+) {
+  const groups = Prisma.sql`SELECT m.id,m.name,sum(s.quantity)::text quantity,count(*)::int count FROM material_types m JOIN batches b ON b.material_type_id=m.id JOIN stock_balances s ON s.batch_id=b.id GROUP BY m.id HAVING strpos(lower(m.name),lower(${search ?? ''}))>0 OR bool_or(strpos(lower(b.number),lower(${search ?? ''}))>0)`;
+  const [items, count] = await db.$transaction(
+    [
+      db.$queryRaw<
+        { id: string; name: string; quantity: string; count: number }[]
+      >`${groups} ORDER BY m.name,m.id LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`,
+      db.$queryRaw<{ n: number }[]>`SELECT count(*)::int n FROM (${groups}) g`,
+    ],
+    { isolationLevel: 'RepeatableRead' },
+  );
+  return { items, total: count[0]!.n, page, pageSize };
+}
 export async function listBatches(
   db: PrismaClient,
   roles: RoleCode[],
@@ -87,6 +107,8 @@ export async function listBatches(
   const { search, sort, status, available } = filter;
   const { skip, take } = windowed(filter);
   const where = Prisma.sql`WHERE true ${scope(allowedKind(roles, filter.kind))}
+    ${filter.batchId ? Prisma.sql`AND id=${filter.batchId}::uuid` : Prisma.empty}
+    ${filter.materialId ? Prisma.sql`AND "materialId"=${filter.materialId}::uuid` : Prisma.empty} ${filter.number ? Prisma.sql`AND number=${filter.number}` : Prisma.empty}
     ${status ? Prisma.sql`AND status = ${status}` : Prisma.empty}
     ${available === 'true' ? Prisma.sql`AND quantity > 0` : available === 'false' ? Prisma.sql`AND quantity = 0` : Prisma.empty}
     ${search ? Prisma.sql`AND (strpos(lower(number), lower(${search})) > 0 OR strpos(lower(name), lower(${search})) > 0)` : Prisma.empty}`;
@@ -95,7 +117,7 @@ export async function listBatches(
     [
       db.$queryRaw<
         Batch[]
-      >`SELECT * FROM (${summaries}) batch_summary ${where} ORDER BY number ${order} OFFSET ${skip} LIMIT ${take}`,
+      >`SELECT * FROM (${summaries}) batch_summary ${where} ORDER BY number ${order},id OFFSET ${skip} LIMIT ${take}`,
       db.$queryRaw<
         { total: number }[]
       >`SELECT count(*)::int AS total FROM (${summaries}) batch_summary ${where}`,
@@ -121,8 +143,15 @@ export async function batchDetail(
       const detail = await tx.batch.findUniqueOrThrow({
         where: { id },
         select: {
-          receipt: {
+          receipts: {
+            orderBy: { operation: { createdAt: 'asc' } },
             select: {
+              operation: {
+                select: {
+                  effectiveDate: true,
+                  actor: { select: { displayName: true } },
+                },
+              },
               supplierSnapshot: true,
               materialSnapshot: true,
               weight: true,
@@ -158,15 +187,16 @@ export async function batchDetail(
       });
       return {
         ...present(row),
-        receipt: detail.receipt && {
-          ...detail.receipt,
-          weight: fixed(detail.receipt.weight),
-        },
-        sources:
-          detail.outputs?.run.inputs.map((input) => ({
+        receipts: detail.receipts.map((item) => ({
+          ...item,
+          weight: fixed(item.weight),
+        })),
+        sources: detail.outputs.flatMap((output) =>
+          output.run.inputs.map((input) => ({
             ...input,
             weight: fixed(input.weight),
-          })) ?? [],
+          })),
+        ),
         products: detail.inputs.flatMap((input) => input.run.outputs),
       };
     },
@@ -181,14 +211,17 @@ export async function batchHistory(
   filter: Dates,
 ) {
   const kind = allowedKind(roles);
-  if (
-    !(await db.batch.findUnique({ where: { id, kind }, select: { id: true } }))
-  )
-    throw missing();
+  const target = await db.batch.findUnique({
+    where: { id, kind, balance: { isNot: null } },
+    select: { kind: true },
+  });
+  if (!target) throw missing();
   const kinds: OperationKind[] = [];
-  if (canReadProduction(roles))
-    kinds.push('RECEIPT', 'PRODUCTION', 'WRITE_OFF');
-  if (canReadShipments(roles)) kinds.push('SHIPMENT');
+  if (canReadProduction(roles)) {
+    kinds.push('RECEIPT', 'PRODUCTION');
+    if (target.kind === 'RAW') kinds.push('WRITE_OFF');
+  }
+  if (canReadShipments(roles)) kinds.push('SHIPMENT', 'WRITE_OFF');
   const contains = filter.search
     ? { contains: filter.search, mode: 'insensitive' as const }
     : undefined;
@@ -256,9 +289,7 @@ export async function batchHistory(
       number: documentNumber(row.operation),
       reason:
         row.operation.writeOff?.reason ??
-        (roles.includes('B') || roles.includes('A')
-          ? row.operation.correction?.reason
-          : undefined),
+        (roles.includes('A') ? row.operation.correction?.reason : undefined),
       originalOperationId: row.operation.correction?.originalOperationId,
       reversedBy: row.operation.reversedBy?.number,
       actor: row.operation.actor.displayName,
@@ -328,10 +359,26 @@ export async function listProduction(db: PrismaClient, filter: Dates) {
           operation: {
             select: {
               effectiveDate: true,
+              actor: { select: { displayName: true } },
               reversedBy: { select: { number: true } },
             },
           },
-          inputs: true,
+          inputs: {
+            include: {
+              batch: {
+                select: {
+                  receipts: {
+                    select: { materialSnapshot: true },
+                    orderBy: [
+                      { operation: { createdAt: 'asc' } },
+                      { operationId: 'asc' },
+                    ],
+                    take: 1,
+                  },
+                },
+              },
+            },
+          },
           outputs: true,
         },
       }),
@@ -343,8 +390,13 @@ export async function listProduction(db: PrismaClient, filter: Dates) {
     rows.map(({ operation, inputs, outputs, ...row }) => ({
       ...row,
       effectiveDate: date(operation.effectiveDate),
+      actor: operation.actor.displayName,
       reversedBy: operation.reversedBy?.number,
-      inputs: inputs.map((line) => ({ ...line, weight: fixed(line.weight) })),
+      inputs: inputs.map(({ batch, ...line }) => ({
+        ...line,
+        material: batch.receipts[0]?.materialSnapshot,
+        weight: fixed(line.weight),
+      })),
       outputs: outputs.map((line) => ({ ...line, weight: fixed(line.weight) })),
     })),
     total,

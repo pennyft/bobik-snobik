@@ -22,9 +22,9 @@ import {
 
 const displayName = z.string().trim().min(1).max(120);
 const roles = z
-  .array(z.enum(['P', 'S', 'B', 'A']))
+  .array(z.enum(['P', 'S', 'A']))
   .min(1)
-  .max(4)
+  .max(3)
   .refine((value) => new Set(value).size === value.length);
 export const createUserBody = z.strictObject({
   login: loginName,
@@ -139,6 +139,8 @@ export function registerUsers(
         });
         if (!current) throw missing();
         const previous = rolesOf(current);
+        if ((body.active ?? current.active) && !(body.roles ?? previous).length)
+          throw new ApiError(400, 'ROLE_REQUIRED', 'Выберите роль');
         const changedRoles =
           body.roles && [...body.roles].sort().join() !== previous.join();
         const active = body.active ?? current.active;

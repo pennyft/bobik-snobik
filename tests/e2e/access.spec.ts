@@ -4,7 +4,6 @@ import { expect, test, type Page } from '@playwright/test';
 test.describe.configure({ mode: 'serial' });
 let producer: { login: string; temporary: string; password?: string };
 let administrator: { login: string; password: string };
-let firstProduct: string;
 
 async function section(page: Page, name: string) {
   const primary = page.getByRole('navigation', {
@@ -70,16 +69,34 @@ test('администратор входит, меняет пароль, упр
   const createRow = page
     .locator('section')
     .filter({ has: page.getByRole('heading', { name: 'Новая запись' }) });
+  await page
+    .getByRole('combobox', { name: 'Справочник', exact: true })
+    .selectOption('material-types');
+  await createRow
+    .getByRole('combobox', { name: 'Сушёная продукция', exact: true })
+    .selectOption({ label: 'Тестовая продукция' });
   await createRow.getByLabel('Название').fill(directory);
   await createRow.getByRole('button', { name: 'Добавить' }).click();
-  await page.getByLabel('Поиск').fill(directory);
+  await page.getByRole('searchbox').fill(directory);
   const row = page
     .locator('details.record-editor')
     .filter({ hasText: directory });
   await row.locator('summary').click();
   await row.getByLabel('Активна').uncheck();
   await row.getByRole('button', { name: 'Сохранить запись' }).click();
-  await expect(row.getByText('В архиве')).toBeVisible();
+  await expect(row.locator('.record-meta')).toContainText('В архиве');
+  await page
+    .getByRole('combobox', { name: 'Справочник', exact: true })
+    .selectOption('skus');
+  await createRow.getByLabel('Название').fill(directory);
+  await createRow
+    .getByRole('combobox', { name: 'Сушёная продукция', exact: true })
+    .selectOption({ label: 'Тестовая продукция' });
+  await createRow.getByLabel('Артикул').fill(directory);
+  await createRow.getByLabel('Код').fill(directory);
+  await createRow.getByLabel('Фасовка').fill('250');
+  await createRow.getByRole('button', { name: 'Добавить' }).click();
+  await expect(row.locator('.record-meta')).toContainText('250 г');
   await page.getByRole('link', { name: 'Профиль' }).click();
   await page.getByRole('button', { name: 'Выйти' }).click();
   await expect(page.getByRole('heading', { name: 'Вход' })).toBeVisible();
@@ -108,6 +125,7 @@ test('принимает сырьё, проводит выпуск и восст
   await page
     .getByRole('combobox', { name: 'Поставщик', exact: true })
     .selectOption({ label: 'Тестовый поставщик' });
+  await page.getByLabel('Номер партии').fill('С-308');
   await page.getByLabel('Вес сырья, кг').fill('0,0001');
   await page.getByRole('button', { name: 'Проверить данные' }).click();
   await expect(page.getByRole('alert')).toContainText(
@@ -120,6 +138,7 @@ test('принимает сырьё, проводит выпуск и восст
   await expect(receipt).toBeVisible();
   const rawNumber = (await receipt.innerText()).split(': ')[1]!;
   await page.getByRole('link', { name: 'Сырьё', exact: true }).click();
+  await page.locator('summary').filter({ hasText: 'Тестовое сырьё' }).click();
   await page.getByRole('link', { name: new RegExp(rawNumber) }).click();
   await expect(
     page.locator('.batch-summary').getByText('5,003 кг', { exact: true }),
@@ -134,9 +153,10 @@ test('принимает сырьё, проводит выпуск и восст
   await page
     .getByRole('combobox', { name: 'Партия сырья', exact: true })
     .selectOption(option!);
-  await page
-    .getByRole('combobox', { name: 'Вид продукции', exact: true })
-    .selectOption({ label: 'Тестовая продукция' });
+  await expect(
+    page.getByText('Тестовая продукция', { exact: true }),
+  ).toBeVisible();
+  await page.getByLabel('Номер партии').fill('Г-' + Date.now());
   await page.getByLabel('Расход сырья, кг').fill('2,002');
   await page.getByLabel('Вес выпуска, кг').fill('2,003');
   await page.getByRole('button', { name: 'Проверить данные' }).click();
@@ -168,18 +188,19 @@ test('принимает сырьё, проводит выпуск и восст
   await page.getByRole('button', { name: 'Проверить результат' }).click();
   const finished = page.getByRole('heading', { name: /^Проведено: Г-/ });
   await expect(finished).toBeVisible();
-  const product = (await finished.innerText()).split(': ')[1]!;
-  firstProduct = product;
+
   await expect(page.getByText(`${rawNumber}: остаток 3,001 кг`)).toBeVisible();
   await page.getByRole('link', { name: 'Продукция', exact: true }).click();
-  await page.getByRole('link', { name: new RegExp(product) }).click();
-  await expect(page.getByText('0,125 кг', { exact: true })).toBeVisible();
+  await page.getByRole('link', { name: 'Тестовая продукция' }).click();
+  await expect(
+    page.locator('.batch-summary').getByText('0,125 кг', { exact: true }),
+  ).toBeVisible();
   await expect(
     page.getByRole('link', { name: rawNumber, exact: true }),
   ).toBeVisible();
 });
 
-test('отгружает две партии, списывает, показывает предпросмотр сторно и историю', async ({
+test('отгружает две фасовки, списывает, показывает предпросмотр сторно и историю', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -196,6 +217,11 @@ test('отгружает две партии, списывает, показыв
   await page
     .getByRole('combobox', { name: 'Поставщик', exact: true })
     .selectOption({ label: 'Тестовый поставщик' });
+  await page.getByLabel('Номер партии').fill('С-308');
+  await expect(
+    page.getByText(/Пополнение существующей партии.*3,001 кг/),
+  ).toBeVisible();
+  await page.getByLabel('Номер партии').fill('С-309');
   await page.getByLabel('Вес сырья, кг').fill('7,000');
   await page.getByRole('button', { name: 'Проверить данные' }).click();
   await page.getByRole('button', { name: 'Провести', exact: true }).click();
@@ -203,68 +229,73 @@ test('отгружает две партии, списывает, показыв
   await expect(raw).toBeVisible();
   const number = (await raw.innerText()).split(': ')[1]!;
   await page.goto('/production/new');
+  await page.getByLabel('Вид сырья').selectOption({ label: 'Тестовое сырьё' });
   const rawOption = page.getByRole('option', { name: new RegExp(number) });
   await page
     .getByRole('combobox', { name: 'Партия сырья', exact: true })
     .selectOption((await rawOption.getAttribute('value'))!);
-  await page
-    .getByRole('combobox', { name: 'Вид продукции', exact: true })
-    .selectOption({ label: 'Тестовая продукция' });
+  await expect(
+    page.getByText('Тестовая продукция', { exact: true }),
+  ).toBeVisible();
+  await page.getByLabel('Номер партии').fill('Г-' + Date.now());
   await page.getByLabel('Расход сырья, кг').fill('7');
   await page.getByLabel('Вес выпуска, кг').fill('3');
   await page.getByRole('button', { name: 'Проверить данные' }).click();
   await page.getByRole('button', { name: 'Провести', exact: true }).click();
   const product = page.getByRole('heading', { name: /^Проведено: Г-/ });
   await expect(product).toBeVisible();
-  const secondProduct = (await product.innerText()).split(': ')[1]!;
+  const secondProduct = 'Тестовая продукция';
 
   await section(page, 'Отгрузки');
   let batches = 0;
   page.on('request', (request) => {
     const url = new URL(request.url());
-    if (
-      url.pathname === '/api/v1/batches' &&
-      url.searchParams.get('available') === 'true' &&
-      url.searchParams.get('kind') === 'PRODUCT'
-    )
-      batches++;
+    if (url.pathname === '/api/v1/skus') batches++;
   });
   await page.getByRole('link', { name: 'Новая отгрузка' }).click();
   await page
     .getByRole('combobox', { name: 'Получатель', exact: true })
     .selectOption({ label: 'Тестовый получатель' });
   await page
-    .getByRole('combobox', { name: 'Партия продукции 1', exact: true })
+    .getByRole('combobox', { name: 'Товар 1', exact: true })
     .selectOption(
       (await page
-        .getByRole('option', { name: new RegExp(firstProduct) })
+        .getByRole('option', { name: /0050 ·/ })
         .getAttribute('value'))!,
     );
-  await page.getByLabel('Вес строки 1, кг').fill('0,050');
-  await page.getByRole('button', { name: 'Добавить партию' }).click();
+  await page.getByLabel('Количество пачек 1').fill('1');
+  await page.getByRole('button', { name: 'Добавить товар' }).click();
   const second = page.getByRole('combobox', {
-    name: 'Партия продукции 2',
+    name: 'Товар 2',
     exact: true,
   });
   await second.selectOption(
     (await second
-      .getByRole('option', { name: new RegExp(secondProduct) })
+      .getByRole('option', { name: /00100 ·/ })
       .getAttribute('value'))!,
   );
   expect(batches).toBe(1);
-  await page.getByLabel('Вес строки 2, кг').fill('1');
+  const firstId = await page
+    .getByRole('combobox', { name: 'Товар 1' })
+    .inputValue();
+  const secondId = await second.inputValue();
+  await page.getByLabel('Количество пачек 2').fill('10');
   await page.getByRole('button', { name: 'Проверить данные' }).click();
   await page.getByRole('button', { name: 'Провести', exact: true }).click();
   await expect(
     page.getByRole('heading', { name: /^Проведено: О-/ }),
   ).toBeVisible();
   await expect(
-    page.getByText(`${secondProduct}: остаток 2,000 кг`),
+    page.getByText(`${secondProduct}: остаток 2,075 кг`),
   ).toBeVisible();
 
   await section(page, 'Списания');
   await page.getByRole('link', { name: 'Новое списание' }).click();
-  const batch = page.getByRole('combobox', { name: 'Партия', exact: true });
+  await page.getByLabel('Что списать').selectOption('PRODUCT');
+  const batch = page.getByRole('combobox', {
+    name: 'Сушёная продукция',
+    exact: true,
+  });
   await batch.selectOption(
     (await batch
       .getByRole('option', { name: new RegExp(secondProduct) })
@@ -288,8 +319,20 @@ test('отгружает две партии, списывает, показыв
     .filter({ hasText: 'О-' })
     .getByText('Корректировать')
     .click();
-  await expect(page.getByLabel('Вес строки 1, кг')).toHaveValue('0,050');
-  await expect(page.getByLabel('Вес строки 2, кг')).toHaveValue('1,000');
+  const products = new Map([
+    [firstId, '1'],
+    [secondId, '10'],
+  ]);
+  for (const index of [1, 2]) {
+    const id = await page
+      .getByRole('combobox', { name: 'Товар ' + index })
+      .inputValue();
+    expect(products.has(id)).toBe(true);
+    await expect(page.getByLabel('Количество пачек ' + index)).toHaveValue(
+      products.get(id)!,
+    );
+    products.delete(id);
+  }
   await page.getByLabel('Причина корректировки').fill('Проверка без изменений');
   await page.getByRole('button', { name: 'Проверить данные' }).click();
   await expect(page.getByText(/Измените данные документа/)).toBeVisible();
@@ -306,7 +349,7 @@ test('отгружает две партии, списывает, показыв
   await page.getByLabel('Причина корректировки').fill('Повторное взвешивание');
   await page.getByRole('button', { name: 'Проверить данные' }).click();
   await expect(
-    page.getByText(/Было:.*0,250 кг.*Стало:.*0,200 кг.*1,800 кг/s),
+    page.getByText(/Было:.*0,25 кг.*Стало:.*0,2 кг.*1,875 кг/s),
   ).toBeVisible();
   await page.getByRole('button', { name: 'Сохранить изменения' }).click();
   await expect(
@@ -322,7 +365,7 @@ test('отгружает две партии, списывает, показыв
   await page.getByLabel('Причина отмены').fill('Повторный документ');
   await page.getByRole('button', { name: 'Проверить данные' }).click();
   await expect(
-    page.getByText(/Остатки после подтверждения.*2,000 кг/s),
+    page.getByText(/Остатки после подтверждения.*2,075 кг/s),
   ).toBeVisible();
   await page.getByRole('button', { name: 'Подтвердить отмену' }).click();
   await expect(
@@ -359,7 +402,7 @@ test('показывает кабинеты по ролям и сохраняе�
   ).toBeVisible();
   await expect(
     page.getByRole('link', { name: 'Приём сырья', exact: true }),
-  ).toHaveCount(0);
+  ).toBeVisible();
   if (process.env.CAPTURE_REDESIGN === '1') {
     await expect(
       page.getByRole('table', { name: 'Последние операции' }),
@@ -377,9 +420,9 @@ test('показывает кабинеты по ролям и сохраняе�
   const origin = new URL(page.url()).origin;
   const csrf = await (await page.request.get('/api/v1/auth/csrf')).json();
   for (const [role, cabin, action, deniedRoute] of [
+    ['A', 'Администрирование', 'Приём сырья', ''],
     ['P', 'Производство', 'Приём сырья', '/shipments'],
     ['S', 'Отгрузки', 'Создать отгрузку', '/raw-batches'],
-    ['B', 'Бухгалтерия', 'История отгрузок', '/admin/users'],
   ]) {
     const login = `workspace-${randomUUID()}`;
     const created = await page.request.post('/api/v1/users', {
@@ -423,7 +466,7 @@ test('показывает кабинеты по ролям и сохраняе�
       expect(
         await target.evaluate(() => document.documentElement.scrollWidth),
       ).toBe(320);
-      if (role === 'B') {
+      if (role === 'A') {
         await section(target, 'Отчёты');
         await target
           .getByRole('button', { name: 'Выбрать все разделы' })
@@ -457,6 +500,7 @@ test('показывает кабинеты по ролям и сохраняе�
           await target.evaluate(() => document.documentElement.scrollWidth),
         ).toBe(320);
       }
+      if (!deniedRoute) continue;
       await target.goto(deniedRoute);
       await expect(
         target.getByRole('heading', { name: 'Доступ запрещён' }),
@@ -519,6 +563,7 @@ test('черновик переживает потерю API и перезагр
   await expect(
     page.getByText(/Проведение доступно после восстановления/),
   ).toBeVisible();
+  await page.getByLabel('Номер партии').fill('С-310');
   await page.getByLabel('Вес сырья, кг').fill('7,321');
   await page.getByRole('button', { name: 'Сохранить черновик' }).click();
   await expect(
@@ -592,6 +637,7 @@ test('не отправляет операцию при ошибке запис�
   await page
     .getByRole('combobox', { name: 'Поставщик' })
     .selectOption({ label: 'Тестовый поставщик' });
+  await page.getByLabel('Номер партии').fill('С-311');
   await page.getByLabel('Вес сырья, кг').fill('1');
   await page.getByRole('button', { name: 'Проверить данные' }).click();
   let posted = false;
@@ -607,4 +653,76 @@ test('не отправляет операцию при ошибке запис�
   await page.getByRole('button', { name: 'Провести', exact: true }).click();
   await expect(page.getByText(/Отправка остановлена/)).toBeVisible();
   expect(posted).toBe(false);
+});
+
+test('поиск партии и восстановление черновиков выпуска и списания без отправки', async ({
+  page,
+  context,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 850 });
+  await loginForDraft(page);
+  await page.goto('/raw-batches');
+  await page.getByRole('searchbox').fill('С-308');
+  const group = page
+    .locator('.records summary')
+    .filter({ hasText: 'Тестовое сырьё' });
+  await expect(group).toContainText('10,322 кг');
+  await group.click();
+  await expect(page.getByRole('link', { name: /С-308/ })).toBeVisible();
+  let writes = 0;
+  page.on('request', (request) => {
+    if (
+      request.method() === 'POST' &&
+      /\/(production|write-offs)$/.test(request.url())
+    )
+      writes++;
+  });
+  for (const path of ['/production/new', '/write-offs/new']) {
+    const run = path === '/production/new';
+    await page.goto(path);
+    await page
+      .getByRole('combobox', { name: 'Вид сырья' })
+      .selectOption({ label: 'Тестовое сырьё' });
+    const picker = page.getByRole('combobox', { name: 'Партия сырья' });
+    const id = await picker
+      .getByRole('option', { name: /С-308/ })
+      .getAttribute('value');
+    await picker.selectOption(id!);
+    await expect(page.getByText('Доступно:', { exact: false })).toContainText(
+      '3,001 кг',
+    );
+    await context.setOffline(true);
+    await expect(
+      page.getByText(/Проведение доступно после восстановления/),
+    ).toBeVisible();
+    const weight = page.getByLabel(run ? 'Расход сырья, кг' : 'Вес, кг', {
+      exact: true,
+    });
+    await weight.fill('1,011');
+    if (run) {
+      await page.getByLabel('Вес выпуска, кг').fill('0,55');
+      await page.getByLabel('Номер партии').fill('777');
+    } else await page.getByLabel('Причина', { exact: true }).fill('Проверка');
+    await page.getByRole('button', { name: 'Сохранить черновик' }).click();
+    await expect(
+      page.getByText('Черновик на устройстве', { exact: true }),
+    ).toBeVisible();
+    await context.setOffline(false);
+    await page.goto(path);
+    await expect(picker).toHaveValue(id!);
+    await expect(weight).toHaveValue('1,011');
+    if (run)
+      await expect(
+        page.getByText('Тестовая продукция', { exact: true }),
+      ).toBeVisible();
+    else
+      await expect(
+        page.getByRole('textbox', { name: 'Причина', exact: true }),
+      ).toHaveValue('Проверка');
+    await page.getByRole('button', { name: 'Проверить данные' }).click();
+    await expect(
+      page.getByRole('heading', { name: 'Подтвердите проведение' }),
+    ).toBeVisible();
+    expect(writes).toBe(0);
+  }
 });

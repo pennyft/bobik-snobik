@@ -1,4 +1,4 @@
-export type Role = 'P' | 'S' | 'B' | 'A';
+export type Role = 'P' | 'S' | 'A';
 export type User = {
   id: string;
   login: string;

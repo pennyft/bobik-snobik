@@ -23,15 +23,17 @@ WITH moves AS (
 ), issues AS (
  SELECT 'balance/history' AS fault,b.id FROM batches b
  LEFT JOIN totals t ON t.batch_id=b.id LEFT JOIN stock_balances s ON s.batch_id=b.id
- WHERE t.quantity IS NULL OR s.quantity IS DISTINCT FROM t.quantity OR t.minimum<0
- OR t.started<>b.effective_date OR NOT EXISTS (SELECT FROM documents d WHERE d.batch_id=b.id AND d.delta>0)
+ WHERE (b.kind='RAW' OR b.id=b.product_type_id OR s.batch_id IS NOT NULL OR t.batch_id IS NOT NULL) AND (t.quantity IS NULL OR s.quantity IS DISTINCT FROM t.quantity OR t.minimum<0
+ OR NOT EXISTS (SELECT FROM documents d WHERE d.batch_id=b.id AND d.delta>0))
  UNION ALL
- SELECT 'movement/document',coalesce(e.operation_id,m.operation_id) FROM expected e
+ SELECT 'movement/document',coalesce(e.operation_id,m.operation_id) FROM (SELECT operation_id,batch_id,sum(delta) delta FROM expected GROUP BY operation_id,batch_id) e
  FULL JOIN moves m USING(operation_id,batch_id)
  WHERE e.delta IS DISTINCT FROM m.delta
  UNION ALL
  SELECT 'operation/date',o.id FROM operations o LEFT JOIN moves m ON m.operation_id=o.id
  WHERE m.operation_id IS NULL OR m.effective_date<>o.effective_date OR m.created_at<>o.created_at
+ UNION ALL
+ SELECT 'pack',shipment_id FROM shipment_items WHERE legacy_batch_id IS NULL AND (sku_id IS NULL OR weight*1000 IS DISTINCT FROM packs::numeric*pack_grams)
  UNION ALL
  SELECT 'production',p.operation_id FROM production_runs p
  LEFT JOIN (SELECT run_id,sum(weight) AS weight FROM production_inputs GROUP BY run_id) i ON i.run_id=p.operation_id

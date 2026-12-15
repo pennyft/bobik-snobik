@@ -2,13 +2,16 @@ import { z } from 'zod';
 import { weightSchema } from '@bobik/shared/weight';
 import { pagination } from '../../lib/http.js';
 
+const batchNumber = z.string().trim().min(1).max(120).optional();
 export const receiptBody = z.strictObject({
+  batchNumber,
   materialTypeId: z.uuid(),
   supplierId: z.uuid(),
   weight: weightSchema,
   effectiveDate: z.iso.date().optional(),
 });
 export const productionBody = z.strictObject({
+  batchNumber,
   inputs: z.tuple([
     z.strictObject({ batchId: z.uuid(), weight: weightSchema }),
   ]),
@@ -23,14 +26,19 @@ export const reason = z.string().trim().min(1).max(500);
 export const shipmentBody = z.strictObject({
   customerId: z.uuid(),
   items: z
-    .array(z.strictObject({ batchId: z.uuid(), weight: weightSchema }))
+    .array(
+      z.strictObject({
+        skuId: z.uuid(),
+        packs: z.number().int().positive().max(2147483647),
+      }),
+    )
     .min(1)
     .max(100)
     .refine(
       (rows) =>
-        new Set(rows.map((row) => row.batchId.toLowerCase())).size ===
+        new Set(rows.map((row) => row.skuId.toLowerCase())).size ===
         rows.length,
-      'Партии не должны повторяться',
+      'Товары не должны повторяться',
     ),
   effectiveDate: z.iso.date().optional(),
 });
@@ -102,6 +110,9 @@ export const batchStatus = z.enum([
   'SHIPPED',
 ]);
 export const batchQuery = pagination.extend({
+  batchId: z.uuid().optional(),
+  materialId: z.uuid().optional(),
+  number: z.string().max(120).optional(),
   kind: z.enum(['RAW', 'PRODUCT']).optional(),
   status: batchStatus.optional(),
   available: z.enum(['true', 'false']).optional(),
@@ -116,6 +127,9 @@ export const operationResponse = z.object({
   replacementOperationId: z.uuid().optional(),
 });
 export const batchResponse = z.object({
+  materialId: z.uuid().nullable(),
+  productId: z.uuid().nullable(),
+  productName: z.string().nullable(),
   id: z.uuid(),
   kind: z.enum(['RAW', 'PRODUCT']),
   number: z.string(),

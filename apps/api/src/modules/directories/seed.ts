@@ -33,6 +33,23 @@ async function seed() {
         skipDuplicates: true,
       }),
     ]);
+    const dried = await prisma.productType.findUniqueOrThrow({
+      where: { nameNormalized: normalize(product) },
+    });
+    await prisma.materialType.updateMany({
+      where: { nameNormalized: normalize(material), productTypeId: null },
+      data: { productTypeId: dried.id },
+    });
+    await prisma.sku.createMany({
+      data: [50, 100].map((packGrams) => ({
+        article: '00' + packGrams,
+        code: 'TEST-' + packGrams,
+        name: product + ' ' + packGrams + ' г',
+        productTypeId: dried.id,
+        packGrams,
+      })),
+      skipDuplicates: true,
+    });
   } finally {
     await prisma.$disconnect();
   }

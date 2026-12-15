@@ -29,7 +29,7 @@ type Posted = {
   number: string;
   balances: { batchId: string; number: string; quantity: string }[];
 };
-let producer: Session, colleague: Session, sales: Session, accountant: Session;
+let producer: Session, colleague: Session, sales: Session;
 let materialId: string, supplierId: string, productId: string, adminId: string;
 let admin: Session, customerId: string;
 const users: string[] = [];
@@ -61,7 +61,7 @@ it('разрешает подписку только администратор�
       payload: { endpoint: address, p256dh: key, auth: authKey },
     });
   try {
-    expect((await subscribe(accountant)).statusCode).toBe(403);
+    expect((await subscribe(producer)).statusCode).toBe(403);
     expect(
       (await subscribe(device, 'https://127.0.0.1/private')).statusCode,
     ).toBe(400);
@@ -79,7 +79,7 @@ it('разрешает подписку только администратор�
     expect((await subscribe(device)).statusCode).toBe(204);
     expect((await status(device)).json().active).toBe(true);
     expect((await status(admin)).json().active).toBe(false);
-    expect((await status(accountant)).statusCode).toBe(403);
+    expect((await status(producer)).statusCode).toBe(403);
     expect((await subscribe(admin)).statusCode).toBe(403);
     expect(
       (await db.pushSubscription.findUniqueOrThrow({ where: { endpoint } }))
@@ -99,7 +99,10 @@ it('разрешает подписку только администратор�
 
 const ship = (...items: { batchId: string; weight: string }[]) => ({
   customerId,
-  items,
+  items: items.map((x) => ({
+    skuId: x.batchId,
+    packs: Math.round(Number(x.weight) * 1000),
+  })),
 });
 const writeOff = (
   batchId: string,
@@ -121,6 +124,7 @@ async function posted(response: Awaited<ReturnType<typeof post>>) {
   return response.json<Posted>();
 }
 async function output(weight = '500', effectiveDate?: string) {
+  await createPair();
   if (effectiveDate) {
     const raw = await posted(
       await post('/admin/operations', admin, {
@@ -175,7 +179,7 @@ it('проверяет вес выпуска с точностью до грам
       production(raw.batchId, '0.003', '0.003'),
     ),
   );
-  expect(await stock(equal.balances[1]!.batchId)).toBe('0.003');
+  expect(await stock(equal.balances[1]!.batchId)).toBe('0.004');
   expect(await stock(raw.batchId)).toBe('1.000');
 
   const backdated = await output('500', day(-4));
@@ -237,13 +241,13 @@ it('сверяет исторические остатки, отгрузки, с
     }),
   );
   await posted(
-    await post('/write-offs', producer, writeOff(run.batchId, '5.001')),
+    await post('/write-offs', sales, writeOff(run.batchId, '5.001')),
   );
   const report = async (type: string, query = '') => {
     const response = await route(
       'GET',
       `/reports/${type}?batchId=${run.batchId}${query}`,
-      accountant,
+      admin,
     );
     expect(response.statusCode, response.body).toBe(200);
     return response.json();
@@ -271,6 +275,7 @@ it('сверяет исторические остатки, отгрузки, с
 });
 
 it('собирает пять разделов, разделяет показатели в сводке и экспортирует те же строки', async () => {
+  await createPair();
   const backdate = (kind: string, payload: object, offset: number) =>
     post('/admin/operations', admin, {
       kind,
@@ -307,7 +312,7 @@ it('собирает пять разделов, разделяет показа�
   const before = await stock(finished.batchId);
   expect(before).toBe('299.000');
   const base = `dateFrom=${day(-29)}&dateTo=${day(-26)}&sections=receipts,production,shipments,write-offs,balances`;
-  const response = await route('GET', `/reports/combined?${base}`, accountant);
+  const response = await route('GET', `/reports/combined?${base}`, admin);
   expect(response.statusCode, response.body).toBe(200);
   const report = response.json();
   expect(
@@ -332,7 +337,7 @@ it('собирает пять разделов, разделяет показа�
       await route(
         'GET',
         '/reports/' + type + '?dateFrom=' + day(-29) + '&dateTo=' + day(-26),
-        accountant,
+        admin,
       )
     ).json();
     expect(single.metrics).toEqual(report.sections[index].metrics);
@@ -355,7 +360,7 @@ it('собирает пять разделов, разделяет показа�
   const spreadsheet = await route(
     'GET',
     `/reports/combined/export?${base}&format=xlsx`,
-    accountant,
+    admin,
   );
   expect(spreadsheet.statusCode).toBe(200);
   const { default: ExcelJS } = await import('exceljs');
@@ -387,7 +392,7 @@ it('собирает пять разделов, разделяет показа�
   expect(await stock(finished.batchId)).toBe(before);
 });
 
-it('проверяет фильтры отдельных разделов, пустые отчёты и права B/A', async () => {
+it('проверяет фильтры отдельных разделов, пустые отчёты и права администратора', async () => {
   const run = await output('125.011', day(-18));
   const period = `dateFrom=${day(-18)}&dateTo=${day(-18)}`;
   const preview = async (filters: string) => {
@@ -460,7 +465,7 @@ it('проверяет фильтры отдельных разделов, пу�
     `dateFrom=${day(-17)}&dateTo=${day(-18)}&sections=balances`,
   ])
     expect(
-      (await route('GET', `/reports/combined?${query}`, accountant)).statusCode,
+      (await route('GET', `/reports/combined?${query}`, admin)).statusCode,
     ).toBe(400);
 });
 
@@ -484,7 +489,7 @@ it('учитывает сторно приёмки и производства �
   const preview = await route(
     'GET',
     `/reports/combined?${period}&sections=production,receipts`,
-    accountant,
+    admin,
   );
   expect(preview.statusCode, preview.body).toBe(200);
   const [receipt, production] = preview.json().sections;
@@ -502,7 +507,7 @@ it('учитывает сторно приёмки и производства �
   const file = await route(
     'GET',
     `/reports/combined/export?${period}&sections=receipts&format=xlsx`,
-    accountant,
+    admin,
   );
   expect(file.statusCode).toBe(200);
   const { default: ExcelJS } = await import('exceljs');
@@ -518,14 +523,10 @@ it('выдаёт XLSX и PDF с одинаковым фильтром и рег�
   const run = await output();
   const reason = '=HYPERLINK("https://example.invalid")';
   await posted(
-    await post(
-      '/write-offs',
-      producer,
-      writeOff(run.batchId, '12.125', reason),
-    ),
+    await post('/write-offs', sales, writeOff(run.batchId, '12.125', reason)),
   );
   const base = `/reports/write-offs/export?batchId=${run.batchId}&format=`;
-  const spreadsheet = await route('GET', `${base}xlsx`, accountant);
+  const spreadsheet = await route('GET', `${base}xlsx`, admin);
   expect(spreadsheet.statusCode, spreadsheet.body.slice(0, 250)).toBe(200);
   const { default: ExcelJS } = await import('exceljs');
   const workbook = new ExcelJS.Workbook();
@@ -533,7 +534,7 @@ it('выдаёт XLSX и PDF с одинаковым фильтром и рег�
   expect(workbook.worksheets[0]?.getCell('H4').value).toBe('Списание');
   expect(workbook.worksheets[0]?.getCell('F4').value).toBe(reason);
   expect(workbook.worksheets[0]?.getCell('G4').value).toBe(12.125);
-  const pdf = await route('GET', `${base}pdf`, accountant);
+  const pdf = await route('GET', `${base}pdf`, admin);
   expect(pdf.statusCode, pdf.body.slice(0, 250)).toBe(200);
   expect(pdf.rawPayload.subarray(0, 5).toString()).toBe('%PDF-');
   const records = await route(
@@ -568,12 +569,206 @@ it('сохраняет итоги получателя после переиме
     await post('/shipments', sales, ship({ batchId: run, weight: '1.001' })),
   );
   const result = (
-    await route('GET', '/reports/shipments?batchId=' + run, accountant)
+    await route('GET', '/reports/shipments?batchId=' + run, admin)
   ).json();
   expect(result.groups).toEqual([{ name, weight: '2.001' }]);
   expect(result.rows[0].cells).toContain('Отгрузка');
 });
-it('отгружает несколько партий атомарно, исключает дубли и повторное проведение', async () => {
+it('308: два поступления вымени, два выпуска, списание из общего остатка и история', async () => {
+  await createPair();
+  await db.materialType.update({
+    where: { id: materialId },
+    data: { name: 'Вымя сырое' },
+  });
+  await db.productType.update({
+    where: { id: productId },
+    data: { name: 'Вымя сушёное' },
+  });
+  const receive = async (weight: string) =>
+    (
+      await posted(
+        await post('/receipts', producer, {
+          ...receipt(weight),
+          batchNumber: '308',
+        }),
+      )
+    ).balances[0]!.batchId;
+  const id = await receive('500');
+  expect(await receive('200')).toBe(id);
+  expect(await stock(id)).toBe('700.000');
+  const groups = await route('GET', '/raw-stock?search=308', producer);
+  expect(groups.json().items).toContainEqual(
+    expect.objectContaining({ id: materialId, quantity: '700.000' }),
+  );
+  const batches = await route(
+    'GET',
+    '/batches?kind=RAW&materialId=' + materialId + '&number=308',
+    producer,
+  );
+  expect(batches.json().items).toMatchObject([
+    { id, productId, productName: 'Вымя сушёное' },
+  ]);
+  for (const [input, output, batchNumber] of [
+    ['400', '100', '101'],
+    ['200', '50', '102'],
+  ] as const)
+    await posted(
+      await post('/production', producer, {
+        ...production(id, input, output),
+        batchNumber,
+      }),
+    );
+  expect(await stock(id)).toBe('100.000');
+  expect(await stock(productId)).toBe('150.000');
+  await posted(await post('/write-offs', sales, writeOff(productId, '10')));
+  expect(await stock(productId)).toBe('140.000');
+  const renamed = await route(
+    'PATCH',
+    '/directories/material-types/' + materialId,
+    admin,
+    { name: tag + '-renamed' },
+  );
+  expect(renamed.statusCode).toBe(200);
+  expect(
+    (await route('GET', '/production?batchId=' + productId, producer)).json()
+      .items[0].inputs[0].material,
+  ).toBe('Вымя сырое');
+  expect(
+    (await route('GET', '/batches/' + id, producer)).json().receipts,
+  ).toHaveLength(2);
+  expect(
+    (await route('GET', '/production?batchId=' + productId, producer)).json()
+      .total,
+  ).toBe(2);
+  for (const [key, total] of [
+    [id, 4],
+    [productId, 3],
+  ] as const)
+    expect(
+      (await route('GET', '/batches/' + key + '/history', admin)).json().total,
+    ).toBe(total);
+});
+it('управление номенклатурой без бренда, архив и соответствия доступны администратору', async () => {
+  await createPair();
+  const data = {
+    article: randomUUID(),
+    code: randomUUID(),
+    brand: null,
+    name: 'Сушка',
+    packGrams: 125,
+    active: true,
+    productTypeId: productId,
+  };
+  expect((await route('POST', '/admin/skus', producer, data)).statusCode).toBe(
+    403,
+  );
+  const created = await route('POST', '/admin/skus', admin, data);
+  expect(created.json(), created.body).toMatchObject(data);
+  const path = '/admin/skus/' + created.json().id;
+  expect(
+    (await route('PATCH', path, admin, { ...data, active: false })).json()
+      .active,
+  ).toBe(false);
+  expect(
+    (await route('GET', '/admin/skus?search=' + data.article, admin)).json()
+      .total,
+  ).toBe(1);
+  const batch = (await posted(await post('/receipts', producer, receipt('2'))))
+    .balances[0]!.batchId;
+  const unlink = await route(
+    'PATCH',
+    '/directories/material-types/' + materialId,
+    admin,
+    { productTypeId: null },
+  );
+  expect(unlink.json(), unlink.body).toMatchObject({ productTypeId: null });
+  expect(
+    (await post('/production', producer, production(batch, '2', '1')))
+      .statusCode,
+  ).toBe(409);
+  expect(await stock(batch)).toBe('2.000');
+});
+it('пополняет партию по составному ключу и суммирует выпуск без распределения по партиям', async () => {
+  await createPair();
+  const number = '001';
+  const data = { ...receipt('3'), batchNumber: number };
+  const [a, b] = await Promise.all(
+    [producer, colleague].map((x) => post('/receipts', x, data).then(posted)),
+  );
+  if (!a || !b) throw Error('Missing receipt');
+  const raw = a.balances[0]!.batchId;
+  expect(b.balances[0]!.batchId).toBe(raw);
+  expect(await stock(raw)).toBe('6.000');
+  expect(await db.receipt.count({ where: { batchId: raw } })).toBe(2);
+  const first = productId;
+  await createPair();
+  const other = await posted(
+    await post('/receipts', admin, { ...receipt('2'), batchNumber: number }),
+  );
+  expect(other.balances[0]!.batchId).not.toBe(raw);
+  const run = { ...production(raw, '2', '1.501'), batchNumber: '012' };
+  expect((await post('/production', producer, run)).statusCode).toBe(409);
+  run.outputs[0]!.productTypeId = first;
+  const results = await Promise.all(
+    [producer, admin].map((x) => post('/production', x, run).then(posted)),
+  );
+  expect(results.map((x) => x.balances[1]!.batchId)).toEqual([first, first]);
+  expect(await stock(first)).toBe('3.002');
+  expect(
+    (await post('/write-offs', producer, writeOff(first, '1'))).statusCode,
+  ).toBe(403);
+  expect(
+    (await post('/write-offs', sales, writeOff(raw, '1'))).statusCode,
+  ).toBe(403);
+  await posted(await post('/write-offs', producer, writeOff(raw, '1')));
+  await posted(await post('/write-offs', sales, writeOff(first, '2')));
+  const sku = await db.sku.create({
+    data: {
+      name: 'Тест',
+      article: '00' + tag,
+      code: tag,
+      productTypeId: first,
+      packGrams: 500,
+    },
+  });
+  const items = [
+    { skuId: sku.id, packs: 2 },
+    { skuId: first, packs: 2 },
+  ];
+  expect(
+    (
+      await post('/shipments', sales, {
+        customerId,
+        items: [{ ...items[0], weight: '0.001' }],
+      })
+    ).statusCode,
+  ).toBe(400);
+  const sent = await posted(
+    await post('/shipments', sales, { customerId, items }),
+  );
+  expect(await stock(first)).toBe('0.000');
+  expect(
+    await db.stockMovement.count({ where: { operationId: sent.operationId } }),
+  ).toBe(1);
+  await db.sku.update({
+    where: { id: sku.id },
+    data: { name: 'Другой', packGrams: 600 },
+  });
+  expect(
+    await db.shipmentItem.findFirst({
+      where: { shipmentId: sent.operationId, skuId: sku.id },
+    }),
+  ).toMatchObject({
+    skuName: 'Тест',
+    packGrams: 500,
+    packs: 2,
+    article: '00' + tag,
+  });
+  expect(
+    (await post('/write-offs', admin, writeOff(first, '0.001'))).statusCode,
+  ).toBe(409);
+});
+it('отгружает несколько товаров атомарно, исключает дубли и повторное проведение', async () => {
   const a = await output('450.003');
   const b = await output('330.007');
   const lineA = { batchId: a.batchId, weight: '200.002' };
@@ -626,7 +821,7 @@ it('конкурентные отгрузка и списание делят о�
   const a = await output('300');
   const results = await Promise.all([
     post('/shipments', sales, ship({ batchId: a.batchId, weight: '200' })),
-    post('/write-offs', producer, writeOff(a.batchId, '200')),
+    post('/write-offs', sales, writeOff(a.batchId, '200')),
   ]);
   expect(results.map((row) => row.statusCode).sort()).toEqual([201, 409]);
   expect(await stock(a.batchId)).toBe('100.000');
@@ -673,9 +868,10 @@ it('загружает исходные документы только для A
     'NO_CHANGES',
   );
   items[1]!.weight = '499.999';
+  body.replacement.payload = ship(...items);
   const preview = await post('/corrections/preview', admin, body);
   expect(preview.statusCode, preview.body).toBe(200);
-  await posted(await post('/write-offs', producer, writeOff(b.batchId, '1')));
+  await posted(await post('/write-offs', sales, writeOff(b.batchId, '1')));
   const stale = await post('/corrections', admin, {
     ...body,
     previewVersion: preview.json().previewVersion,
@@ -712,11 +908,11 @@ it('проводит полный цикл и сохраняет аудит пе
     ).statusCode,
   ).toBe(409);
   expect(
-    (await post('/write-offs', producer, writeOff(a.batchId, '5', '  ')))
+    (await post('/write-offs', sales, writeOff(a.batchId, '5', '  ')))
       .statusCode,
   ).toBe(400);
   const original = await posted(
-    await post('/write-offs', producer, writeOff(a.batchId, '5')),
+    await post('/write-offs', sales, writeOff(a.batchId, '5')),
   );
   expect(await stock(a.batchId)).toBe('295.000');
   const correction = {
@@ -766,7 +962,7 @@ it('проводит полный цикл и сохраняет аудит пе
     }),
   ).toBe(1);
   expect(
-    (await route('GET', `/batches/${a.batchId}/history`, accountant))
+    (await route('GET', `/batches/${a.batchId}/history`, admin))
       .json()
       .items.map((item: { kind: string }) => item.kind),
   ).toEqual(['PRODUCTION', 'SHIPMENT', 'WRITE_OFF', 'CORRECTION', 'WRITE_OFF']);
@@ -774,11 +970,11 @@ it('проводит полный цикл и сохраняет аудит пе
     (await route('GET', `/batches/${a.batchId}/history`, sales))
       .json()
       .items.map((item: { kind: string }) => item.kind),
-  ).toEqual(['SHIPMENT']);
+  ).toEqual(['SHIPMENT', 'WRITE_OFF', 'CORRECTION', 'WRITE_OFF']);
   const audit = await route(
     'GET',
     `/audit?action=CORRECTION_POSTED&actorId=${adminId}`,
-    accountant,
+    admin,
   );
   expect(audit.json().items).toContainEqual(
     expect.objectContaining({
@@ -843,9 +1039,9 @@ it('проверяет префиксные остатки при задней �
       })
     ).statusCode,
   ).toBe(400);
-  expect(
-    (await post('/write-offs', producer, backdated.payload)).statusCode,
-  ).toBe(400);
+  expect((await post('/write-offs', sales, backdated.payload)).statusCode).toBe(
+    400,
+  );
 });
 
 it('отклоняет сторно зависимых партий и разграничивает историю и проведение', async () => {
@@ -856,7 +1052,7 @@ it('отклоняет сторно зависимых партий и разг�
   };
   expect(
     (await post('/corrections', admin, correction)).json().error.code,
-  ).toBe('DEPENDENT_OPERATIONS');
+  ).toBe('INSUFFICIENT_STOCK');
   await posted(
     await post(
       '/shipments',
@@ -874,13 +1070,13 @@ it('отклоняет сторно зависимых партий и разг�
         originalOperationId: a.operationId,
       })
     ).json().error.code,
-  ).toBe('DEPENDENT_OPERATIONS');
+  ).toBe('INSUFFICIENT_STOCK');
   expect(
     (await post('/corrections', admin, { ...correction, reason: ' ' }))
       .statusCode,
   ).toBe(400);
   expect(
-    (await post('/corrections/preview', accountant, correction)).statusCode,
+    (await post('/corrections/preview', producer, correction)).statusCode,
   ).toBe(403);
   expect(
     (
@@ -894,13 +1090,13 @@ it('отклоняет сторно зависимых партий и разг�
     (
       await post(
         '/shipments',
-        accountant,
+        producer,
         ship({ batchId: a.batchId, weight: '1' }),
       )
     ).statusCode,
   ).toBe(403);
   expect((await route('GET', '/shipments', producer)).statusCode).toBe(403);
-  expect((await route('GET', '/write-offs', sales)).statusCode).toBe(403);
+  expect((await route('GET', '/write-offs', sales)).statusCode).toBe(200);
   expect((await route('GET', '/audit', sales)).statusCode).toBe(403);
   expect(
     (await route('GET', `/batches/${a.batchId}/history`, producer))
@@ -909,7 +1105,7 @@ it('отклоняет сторно зависимых партий и разг�
   ).toEqual(['PRODUCTION']);
 });
 const route = (
-  method: 'GET' | 'POST',
+  method: 'GET' | 'POST' | 'PATCH',
   path: string,
   session: Session,
   body?: object,
@@ -973,26 +1169,41 @@ async function actor(role: RoleCode, suffix = '') {
   ).json<{ csrfToken: string }>().csrfToken;
   return { id: user.id, session: { cookie, csrf } };
 }
-beforeAll(async () => {
+const materials: string[] = [],
+  products: string[] = [];
+async function createPair() {
+  const name = tag + randomUUID();
+  productId = (
+    await db.productType.create({ data: { name, nameNormalized: name } })
+  ).id;
+  products.push(productId);
   materialId = (
     await db.materialType.create({
-      data: { name: `Сырьё ${tag}`, nameNormalized: tag },
+      data: { name, nameNormalized: name, productTypeId: productId },
     })
   ).id;
+  materials.push(materialId);
+  await db.sku.create({
+    data: {
+      id: productId,
+      productTypeId: productId,
+      article: name,
+      code: name,
+      name,
+      packGrams: 1,
+    },
+  });
+}
+beforeAll(async () => {
+  await createPair();
   supplierId = (
     await db.supplier.create({
       data: { name: `Поставщик ${tag}`, nameNormalized: tag },
     })
   ).id;
-  productId = (
-    await db.productType.create({
-      data: { name: `Продукт ${tag}`, nameNormalized: tag },
-    })
-  ).id;
   producer = (await actor('P', 'a')).session;
   colleague = (await actor('P', 'b')).session;
   sales = (await actor('S')).session;
-  accountant = (await actor('B')).session;
   const administrator = await actor('A');
   adminId = administrator.id;
   admin = administrator.session;
@@ -1023,8 +1234,8 @@ afterAll(async () => {
     await db.batch.findMany({
       where: {
         OR: [
-          ...(materialId ? [{ materialTypeId: materialId }] : []),
-          ...(productId ? [{ productTypeId: productId }] : []),
+          { materialTypeId: { in: materials } },
+          { productTypeId: { in: products } },
         ],
       },
       select: { id: true },
@@ -1049,13 +1260,14 @@ afterAll(async () => {
     db.operation.deleteMany({ where: { id: { in: ids } } }),
     db.batch.deleteMany({ where: { id: { in: batches } } }),
     db.materialType.deleteMany({
-      where: { id: { in: materialId ? [materialId] : [] } },
+      where: { id: { in: materials } },
     }),
     db.supplier.deleteMany({
       where: { id: { in: supplierId ? [supplierId] : [] } },
     }),
+    db.sku.deleteMany({ where: { productTypeId: { in: products } } }),
     db.productType.deleteMany({
-      where: { id: { in: productId ? [productId] : [] } },
+      where: { id: { in: products } },
     }),
     db.idempotencyKey.deleteMany({ where: { userId: { in: users } } }),
     db.session.deleteMany({ where: { userId: { in: users } } }),
@@ -1110,7 +1322,7 @@ it('принимает сырьё с точностью до грамма и р�
 
 it('отклоняет роль чтения, архивный справочник, дату и вес вне контракта', async () => {
   expect(
-    (await route('POST', '/receipts', accountant, receipt('1'), randomUUID()))
+    (await route('POST', '/receipts', sales, receipt('1'), randomUUID()))
       .statusCode,
   ).toBe(403);
   expect(
@@ -1273,6 +1485,7 @@ it('откатывает уже подготовленные документы 
 });
 
 it('выпускает, связывает партии, записывает аудит и outbox без утечки для отгрузок', async () => {
+  await createPair();
   const raw = await receive('3.003');
   const response = await route(
     'POST',
@@ -1283,11 +1496,10 @@ it('выпускает, связывает партии, записывает а
   );
   expect(response.statusCode, response.body).toBe(201);
   const run = response.json<Posted>();
-  const finished = run.balances.find((row) => row.number.startsWith('Г-'))!;
+  const finished = run.balances[1]!;
   expect(finished.quantity).toBe('0.125');
   expect(
-    (await route('GET', `/batches/${finished.batchId}`, accountant)).json()
-      .sources,
+    (await route('GET', `/batches/${finished.batchId}`, admin)).json().sources,
   ).toEqual([
     expect.objectContaining({ batchId: raw.batchId, weight: '3.003' }),
   ]);
@@ -1304,9 +1516,8 @@ it('выпускает, связывает партии, записывает а
       .items.map((x: { delta: string }) => x.delta),
   ).toEqual(['3.003', '-3.003']);
   expect(
-    (
-      await route('GET', `/production?batchId=${raw.batchId}`, accountant)
-    ).json().total,
+    (await route('GET', `/production?batchId=${raw.batchId}`, admin)).json()
+      .total,
   ).toBe(1);
   expect(
     (await route('GET', `/batches/${raw.batchId}`, sales)).statusCode,

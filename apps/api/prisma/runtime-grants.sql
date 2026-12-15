@@ -8,6 +8,8 @@ GRANT USAGE ON SCHEMA public TO :"runtime_role";
 GRANT SELECT ON ALL TABLES IN SCHEMA public TO :"runtime_role";
 REVOKE SELECT ON TABLE _prisma_migrations FROM :"runtime_role";
 GRANT INSERT, UPDATE ON users, sessions, material_types, product_types, suppliers, customers TO :"runtime_role";
+GRANT INSERT, UPDATE (name_normalized) ON partners TO :"runtime_role";
+GRANT INSERT, UPDATE (name,code,article,brand,product_type_id,pack_grams,active) ON skus TO :"runtime_role";
 GRANT DELETE ON sessions TO :"runtime_role";
 GRANT INSERT, DELETE ON user_roles TO :"runtime_role";
 GRANT INSERT ON audit_logs TO :"runtime_role";

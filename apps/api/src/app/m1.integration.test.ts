@@ -427,6 +427,7 @@ describe.sequential('M1 на PostgreSQL', () => {
     const product = await db.batch.create({
       data: {
         number: randomUUID(),
+        id: productType.id,
         kind: 'PRODUCT',
         effectiveDate,
         productTypeId: productType.id,

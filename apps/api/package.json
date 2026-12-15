@@ -9,6 +9,7 @@
     "test": "vitest run src --exclude \"**/*.integration.test.ts\"",
     "test:integration": "pnpm prisma:generate && node --env-file-if-exists=../../.env node_modules/vitest/vitest.mjs run .integration.test.ts --exclude \"**/dist/**\" --no-file-parallelism",
     "db:migrate": "node --env-file-if-exists=../../.env node_modules/prisma/build/index.js migrate deploy",
+    "db:import": "tsx src/modules/directories/import.ts",
     "db:seed": "tsx --env-file-if-exists=../../.env src/modules/directories/seed.ts",
     "admin:create": "tsx --env-file-if-exists=../../.env src/modules/users/bootstrap.ts",
     "demo:accounts": "tsx --env-file-if-exists=../../.env src/modules/users/demo.ts",

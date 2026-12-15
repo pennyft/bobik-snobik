@@ -11,7 +11,9 @@ import {
   Roles,
 } from './forms';
 
+import { Picker, directoryTitle } from '../inventory';
 export const directories = {
+  skus: 'Товарная номенклатура',
   'material-types': 'Виды сырья',
   'product-types': 'Виды продукции',
   suppliers: 'Поставщики',
@@ -172,24 +174,128 @@ export function DirectoryScreen({
   );
 }
 
+type RecordRow = Entry & {
+  productTypeId?: string;
+  productName?: string;
+  productType?: { name: string };
+  code?: string;
+  article?: string;
+  packGrams?: number;
+  brand?: string;
+};
+function extraFields(type: Directory, values: FormData, row?: RecordRow) {
+  const productTypeId = field(values, 'productTypeId');
+  if (type === 'material-types')
+    return productTypeId === (row?.productTypeId ?? '')
+      ? {}
+      : { productTypeId: productTypeId || null };
+  if (type !== 'skus') return {};
+  return {
+    productTypeId,
+    article: field(values, 'article'),
+    code: field(values, 'code'),
+    brand: field(values, 'brand').trim() || null,
+    packGrams: Number(field(values, 'packGrams')),
+    active: row ? values.has('active') : true,
+  };
+}
+function ProductFields({ type, row }: { type: Directory; row?: RecordRow }) {
+  if (type !== 'material-types' && type !== 'skus') return null;
+  return (
+    <>
+      <Picker
+        path="/directories/product-types"
+        name="productTypeId"
+        label="Сушёная продукция"
+        optional={type === 'material-types'}
+        emptyLabel="Без соответствия"
+        title={directoryTitle}
+        eligible={(item) => item.active}
+        initial={
+          row?.productTypeId
+            ? {
+                id: row.productTypeId,
+                name: row.productName ?? row.productType?.name ?? 'В архиве',
+                active: true,
+              }
+            : undefined
+        }
+      />
+      {type === 'skus' && (
+        <>
+          <label>
+            Артикул
+            <input
+              name="article"
+              required
+              maxLength={120}
+              defaultValue={row?.article}
+            />
+          </label>
+          <label>
+            Код
+            <input
+              name="code"
+              required
+              maxLength={120}
+              defaultValue={row?.code}
+            />
+          </label>
+          <label>
+            Фасовка, г
+            <input
+              type="number"
+              name="packGrams"
+              required
+              min={1}
+              step={1}
+              max={2147483647}
+              defaultValue={row?.packGrams}
+            />
+          </label>
+          <label>
+            Бренд (необязательно)
+            <input
+              name="brand"
+              maxLength={120}
+              defaultValue={row?.brand ?? ''}
+            />
+          </label>
+        </>
+      )}
+    </>
+  );
+}
 function DirectoryList({ type, manage }: { type: Directory; manage: boolean }) {
-  const path = `/directories/${type}`;
-  const list = useList<Entry>(path);
+  const path = type === 'skus' ? '/admin/skus' : `/directories/${type}`;
+  const list = useList<RecordRow>(path);
+  const [expanded, setExpanded] = useState<string>();
+  const [revision, reset] = useState(0);
   return (
     <>
       {manage && (
         <section className="panel record-create">
           <h2>Новая запись</h2>
           <ActionForm
+            key={revision}
             label="Добавить"
             action={async (values) => {
-              await api(path, 'POST', { name: field(values, 'name') });
+              await api(path, 'POST', {
+                name: field(values, 'name'),
+                ...extraFields(type, values),
+              });
+              reset((n) => n + 1);
               list.reload();
             }}
           >
             <RequiredField label="Название">
-              <input name="name" required maxLength={120} />
+              <input
+                name="name"
+                required
+                maxLength={type === 'skus' ? 500 : 120}
+              />
             </RequiredField>
+            <ProductFields type={type} />
           </ActionForm>
         </section>
       )}
@@ -197,44 +303,59 @@ function DirectoryList({ type, manage }: { type: Directory; manage: boolean }) {
       {manage ? (
         <div className="records">
           {list.result?.items.map((row) => (
-            <details className="record-editor" key={row.id}>
+            <details
+              className="record-editor"
+              key={row.id}
+              open={expanded === row.id}
+              onToggle={(e) => {
+                if (e.currentTarget.open) setExpanded(row.id);
+                else setExpanded((id) => (id === row.id ? undefined : id));
+              }}
+            >
               <summary>
                 <span>
                   <strong>{row.name}</strong>
                   <small className="record-meta">
+                    {row.article &&
+                      row.article + ' · ' + row.packGrams + ' г · '}
+                    {row.productName && row.productName + ' · '}
                     {row.active ? 'Активна' : 'В архиве'}
                   </small>
                 </span>
                 <ChevronDown size={18} aria-hidden="true" />
               </summary>
-              <ActionForm
-                label="Сохранить запись"
-                action={async (values) => {
-                  await api(`${path}/${row.id}`, 'PATCH', {
-                    name: field(values, 'name'),
-                    active: values.has('active'),
-                  });
-                  list.reload();
-                }}
-              >
-                <label>
-                  Название
-                  <input
-                    name="name"
-                    required
-                    maxLength={120}
-                    defaultValue={row.name}
-                  />
-                </label>
-                <label className="check">
-                  <input
-                    name="active"
-                    type="checkbox"
-                    defaultChecked={row.active}
-                  />
-                  Активна
-                </label>
-              </ActionForm>
+              {expanded === row.id && (
+                <ActionForm
+                  label="Сохранить запись"
+                  action={async (values) => {
+                    await api(`${path}/${row.id}`, 'PATCH', {
+                      name: field(values, 'name'),
+                      active: values.has('active'),
+                      ...extraFields(type, values, row),
+                    });
+                    list.reload();
+                  }}
+                >
+                  <label>
+                    Название
+                    <input
+                      name="name"
+                      required
+                      maxLength={type === 'skus' ? 500 : 120}
+                      defaultValue={row.name}
+                    />
+                  </label>
+                  <ProductFields type={type} row={row} />
+                  <label className="check">
+                    <input
+                      name="active"
+                      type="checkbox"
+                      defaultChecked={row.active}
+                    />
+                    Активна
+                  </label>
+                </ActionForm>
+              )}
             </details>
           ))}
         </div>

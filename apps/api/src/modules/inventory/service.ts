@@ -2,8 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { productionWeightError } from '@bobik/shared/weight';
 import type { FastifyRequest } from 'fastify';
-import { ApiError, missing, unauthorized } from '../../lib/http.js';
-import { audit, type Auth } from '../auth/session.js';
+import { ApiError, forbidden, missing, unauthorized } from '../../lib/http.js';
+import { audit, rolesOf, type Auth } from '../auth/session.js';
 import type {
   CorrectionBody,
   Document,
@@ -12,7 +12,7 @@ import type {
 } from './contracts.js';
 import { formatGrams, parseWeight, validateHistory } from './domain/ledger.js';
 import { numbers, documentNumber } from './document-queries.js';
-import { prepareExpense } from './expenses.js';
+import { prepareExpense, loadSkus } from './expenses.js';
 
 type Db = Prisma.TransactionClient;
 export type Command =
@@ -77,10 +77,10 @@ function canonical(command: Command): Command {
         effectiveDate,
         items: items
           .map((item) => ({
-            batchId: item.batchId.toLowerCase(),
-            weight: formatGrams(parseWeight(item.weight)),
+            skuId: item.skuId.toLowerCase(),
+            packs: item.packs,
           }))
-          .sort((left, right) => left.batchId.localeCompare(right.batchId)),
+          .sort((left, right) => left.skuId.localeCompare(right.skuId)),
       },
     };
   }
@@ -101,6 +101,7 @@ function canonical(command: Command): Command {
     return {
       route: command.route,
       body: {
+        batchNumber: command.body.batchNumber,
         materialTypeId: materialTypeId.toLowerCase(),
         supplierId: supplierId.toLowerCase(),
         weight: formatGrams(parseWeight(weight)),
@@ -116,6 +117,7 @@ function canonical(command: Command): Command {
   return {
     route: command.route,
     body: {
+      batchNumber: command.body.batchNumber,
       inputs: [
         {
           batchId: input.batchId.toLowerCase(),
@@ -265,10 +267,24 @@ async function applyMovements(
         'Остаток партии требует проверки',
       );
     }
+    if (
+      change.delta < 0n &&
+      existing.every((entry) => entry.effectiveDate > next.effectiveDate)
+    )
+      throw conflict(
+        'INVALID_BATCH_DATE',
+        'Дата операции раньше первого поступления',
+      );
     if (current + change.delta < 0n) throw insufficient();
     let quantity: bigint;
     try {
-      quantity = validateHistory(day(change.batchDate), [...existing, next]);
+      quantity = validateHistory(
+        existing.reduce(
+          (first, e) => (e.effectiveDate < first ? e.effectiveDate : first),
+          day(change.batchDate),
+        ),
+        [...existing, next],
+      );
     } catch (error) {
       if (
         error instanceof Error &&
@@ -336,17 +352,41 @@ async function prepareReceipt(
       'DIRECTORY_UNAVAILABLE',
       'Выберите активный вид сырья и поставщика',
     );
-  const number = await batchNumber(db, 'RAW', preview);
-  const weight = new Prisma.Decimal(body.weight);
-  const batch = await db.batch.create({
-    data: {
-      kind: 'RAW',
-      number,
-      materialTypeId: material.id,
-      effectiveDate,
-      createdAt,
-    },
+  let number = body.batchNumber;
+  while (!number) {
+    const candidate = await batchNumber(db, 'RAW', preview);
+    const lock = material.id + ':' + candidate;
+    await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lock},0))`;
+    if (
+      !(await db.batch.findUnique({
+        where: {
+          materialTypeId_number: {
+            materialTypeId: material.id,
+            number: candidate,
+          },
+        },
+      }))
+    )
+      number = candidate;
+  }
+  const prior = await db.batch.findUnique({
+    where: { materialTypeId_number: { materialTypeId: material.id, number } },
+    include: { balance: true },
   });
+  if (prior && !prior.balance)
+    throw conflict('STOCK_INCONSISTENT', 'Остаток сырья требует проверки');
+  const weight = new Prisma.Decimal(body.weight);
+  const batch =
+    prior ??
+    (await db.batch.create({
+      data: {
+        kind: 'RAW',
+        number,
+        materialTypeId: material.id,
+        effectiveDate,
+        createdAt,
+      },
+    }));
   await db.receipt.create({
     data: {
       operationId,
@@ -365,6 +405,7 @@ async function prepareReceipt(
         batchId: batch.id,
         number,
         batchDate: effectiveDate,
+        previous: prior?.balance?.quantity,
         delta: grams(weight),
       },
     ],
@@ -397,11 +438,6 @@ async function prepareProduction(
       'STOCK_INCONSISTENT',
       'Остаток партии требует проверки',
     );
-  if (source.effectiveDate > effectiveDate)
-    throw conflict(
-      'INVALID_BATCH_DATE',
-      'Дата выпуска раньше даты приёма сырья',
-    );
   const inputWeight = new Prisma.Decimal(input.weight);
   if (source.balance.quantity.lt(inputWeight)) throw insufficient();
   await db.$queryRaw`SELECT id FROM product_types WHERE id = ${output.productTypeId}::uuid FOR SHARE`;
@@ -410,17 +446,36 @@ async function prepareProduction(
   });
   if (!product?.active)
     throw conflict('DIRECTORY_UNAVAILABLE', 'Выберите активный вид продукции');
-  const number = await batchNumber(db, 'PRODUCT', preview);
-  const weight = new Prisma.Decimal(output.weight);
-  const batch = await db.batch.create({
-    data: {
-      kind: 'PRODUCT',
-      number,
-      productTypeId: product.id,
-      effectiveDate,
-      createdAt,
-    },
+  await db.$queryRaw`SELECT id FROM material_types WHERE id=${source.materialTypeId}::uuid FOR SHARE`;
+  const material = await db.materialType.findUniqueOrThrow({
+    where: { id: source.materialTypeId! },
   });
+  if (material.productTypeId !== product.id)
+    throw conflict(
+      'PRODUCT_MAPPING',
+      'Проверьте соответствие сырья и сушёной продукции в справочнике',
+    );
+  const number =
+    body.batchNumber ?? (await batchNumber(db, 'PRODUCT', preview));
+  const prior = await db.batch.findUnique({
+    where: { id: product.id },
+    include: { balance: true },
+  });
+  if (prior && !prior.balance)
+    throw conflict('STOCK_INCONSISTENT', 'Остаток продукции требует проверки');
+  const weight = new Prisma.Decimal(output.weight);
+  const batch =
+    prior ??
+    (await db.batch.create({
+      data: {
+        id: product.id,
+        kind: 'PRODUCT',
+        number: product.name,
+        productTypeId: product.id,
+        effectiveDate,
+        createdAt,
+      },
+    }));
   await db.productionRun.create({
     data: {
       operationId,
@@ -454,14 +509,14 @@ async function prepareProduction(
       },
       {
         batchId: batch.id,
-        number,
+        number: product.name,
         batchDate: effectiveDate,
+        previous: prior?.balance?.quantity,
         delta: grams(weight),
       },
     ],
   };
 }
-
 const roleForRoute = (route: Command['route']) =>
   route === 'corrections' || route === 'admin/operations'
     ? 'A'
@@ -487,12 +542,24 @@ function asDocument(
   }
 }
 
-function touched(document?: Document): string[] {
-  if (!document || document.kind === 'RECEIPT') return [];
-  if (document.kind === 'PRODUCTION')
-    return [document.payload.inputs[0].batchId];
-  if (document.kind === 'SHIPMENT')
-    return document.payload.items.map((row) => row.batchId);
+async function touched(db: Db, document?: Document) {
+  if (!document) return [];
+  if (document.kind === 'RECEIPT') {
+    const { materialTypeId, batchNumber: number } = document.payload;
+    if (!number) return [];
+    const lock = materialTypeId + ':' + number;
+    await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lock},0))`;
+    const row = await db.batch.findUnique({
+      where: { materialTypeId_number: { materialTypeId, number } },
+    });
+    return row ? [row.id] : [];
+  }
+  if (document.kind === 'PRODUCTION') {
+    const id = document.payload.outputs[0].productTypeId;
+    await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${id},0))`;
+    return [document.payload.inputs[0].batchId, id];
+  }
+  if (document.kind === 'SHIPMENT') return [];
   return [document.payload.batchId];
 }
 
@@ -516,6 +583,7 @@ function effective(
 }
 
 type OperationContext = {
+  lines: Awaited<ReturnType<typeof loadSkus>>;
   db: Db;
   userId: string;
   request: FastifyRequest;
@@ -593,6 +661,7 @@ async function documentPost(
       document,
       operation,
       await batchNumber(db, kind, preview),
+      context.lines,
     );
   const balances = await applyMovements(db, operation, prepared.changes);
   if (!preview) {
@@ -646,28 +715,6 @@ async function loadOriginal(db: Db, id: string) {
       'ALREADY_REVERSED',
       'Операция уже отменена или исправлена. Откройте актуальный документ в журнале.',
     );
-  const introduced = original.movements
-    .filter((row) => row.delta.isPositive())
-    .map((row) => row.batchId);
-  if (introduced.length) {
-    const linked = await db.operation.findMany({
-      where: {
-        id: { not: id },
-        kind: { not: 'CORRECTION' },
-        reversedBy: null,
-        movements: { some: { batchId: { in: introduced } } },
-      },
-      select: numbers,
-      take: 10,
-      orderBy: { createdAt: 'asc' },
-    });
-    if (linked.length)
-      throw conflict(
-        'DEPENDENT_OPERATIONS',
-        'Партию уже используют другие документы. Сначала проверьте их в журнале: ' +
-          linked.map(documentNumber).join(', '),
-      );
-  }
   return original;
 }
 
@@ -696,6 +743,7 @@ function sourceData(original: Awaited<ReturnType<typeof loadOriginal>>) {
       kind: 'RECEIPT',
       payload: {
         effectiveDate,
+        batchNumber: receipt.batchSnapshot,
         materialTypeId: entry(
           receipt.batch.materialType,
           receipt.materialSnapshot,
@@ -715,6 +763,7 @@ function sourceData(original: Awaited<ReturnType<typeof loadOriginal>>) {
       kind: 'PRODUCTION',
       payload: {
         effectiveDate,
+        batchNumber: production.number,
         inputs: [line(production.inputs[0]!)],
         outputs: [
           {
@@ -733,7 +782,12 @@ function sourceData(original: Awaited<ReturnType<typeof loadOriginal>>) {
       payload: {
         effectiveDate,
         customerId: entry(shipment.customer, shipment.customerSnapshot),
-        items: shipment.items.map(line),
+        items: shipment.items.flatMap((item) => {
+          if (!item.skuId || !item.packs) return [];
+          labels[item.skuId] =
+            item.article + ' · ' + item.skuName + ' · ' + item.packGrams + ' г';
+          return [{ skuId: item.skuId, packs: item.packs }];
+        }),
       },
     };
   } else if (writeOff) {
@@ -748,6 +802,12 @@ function sourceData(original: Awaited<ReturnType<typeof loadOriginal>>) {
       'Невозможно восстановить состав документа',
     );
   return {
+    legacy: shipment?.items.some((item) => !item.skuId),
+    legacySummary: shipment?.items
+      .map(
+        (item) => item.batchSnapshot + ' · ' + item.weight.toFixed(3) + ' кг',
+      )
+      .join('; '),
     number: documentNumber(original),
     document,
     labels,
@@ -772,7 +832,12 @@ async function reverse(
       'Дата отмены не может быть раньше исходной операции',
     );
   if (body.replacement) {
-    const { document } = sourceData(original);
+    const { document, legacy } = sourceData(original);
+    if (legacy)
+      throw conflict(
+        'LEGACY_SHIPMENT',
+        'У старой отгрузки нет данных о пачках. Доступна только полная отмена.',
+      );
     if (body.replacement.kind !== document.kind)
       throw conflict(
         'INVALID_REPLACEMENT',
@@ -814,7 +879,36 @@ async function reverse(
     db,
     operation,
     [...changes.values()].filter((change) => change.delta !== 0n),
-  );
+  ).catch(async (error: unknown) => {
+    if (!(error instanceof ApiError) || error.code !== 'INSUFFICIENT_STOCK')
+      throw error;
+    const affected = await db.operation.findMany({
+      where: {
+        id: { not: original.id },
+        reversedBy: null,
+        kind: { not: 'CORRECTION' },
+        movements: {
+          some: {
+            batchId: {
+              in: original.movements
+                .filter((m) => m.delta.isPositive())
+                .map((m) => m.batchId),
+            },
+            delta: { lt: 0 },
+          },
+        },
+      },
+      select: numbers,
+      take: 10,
+      orderBy: { createdAt: 'desc' },
+    });
+    if (!affected.length) throw error;
+    throw conflict(
+      'INSUFFICIENT_STOCK',
+      'После отмены возникнет отрицательный остаток. Проверьте расходные документы по этому запасу: ' +
+        affected.map(documentNumber).join(', '),
+    );
+  });
   const replacement =
     body.replacement &&
     (await documentPost(
@@ -899,11 +993,21 @@ export async function postInventory(
         async (db) => {
           await db.$queryRaw`SELECT u.id FROM users u JOIN sessions s ON s.user_id = u.id
           WHERE s.token_hash = ${tokenHash} FOR SHARE OF u`;
-          const { userId } = await auth.session(request, {
+          const { userId, user } = await auth.session(request, {
             db,
-            role: roleForRoute(command.route),
             mutation: true,
           });
+          const roles = rolesOf(user);
+          if (!roles.includes('A')) {
+            if (command.route === 'write-offs') {
+              const target = await db.batch.findUnique({
+                where: { id: command.body.batchId },
+              });
+              if (!target || !roles.includes(target.kind === 'RAW' ? 'P' : 'S'))
+                throw forbidden();
+            } else if (!roles.includes(roleForRoute(command.route)))
+              throw forbidden();
+          }
           const identity = key
             ? { userId, route: command.route, key }
             : undefined;
@@ -934,7 +1038,26 @@ export async function postInventory(
             command.route === 'corrections'
               ? command.body.replacement
               : asDocument(command);
-          const ids = touched(document);
+          if (
+            command.route === 'corrections' &&
+            document &&
+            (document.kind === 'RECEIPT' || document.kind === 'PRODUCTION') &&
+            !document.payload.batchNumber
+          ) {
+            const original = await db.operation.findUnique({
+              where: { id: command.body.originalOperationId },
+              select: numbers,
+            });
+            if (original)
+              document.payload.batchNumber = documentNumber(original);
+          }
+          const lines =
+            document?.kind === 'SHIPMENT'
+              ? await loadSkus(db, document.payload.items)
+              : [];
+          const ids = lines.length
+            ? lines.map((line) => line.productTypeId)
+            : await touched(db, document);
           if (command.route === 'corrections') {
             const original = await db.stockMovement.findMany({
               where: { operationId: command.body.originalOperationId },
@@ -954,6 +1077,7 @@ export async function postInventory(
               })
             : null;
           const context = {
+            lines,
             db,
             userId,
             request,
@@ -988,7 +1112,7 @@ export async function postInventory(
               select: { batchId: true, quantity: true, updatedAt: true },
             });
             version = createHash('sha256')
-              .update(JSON.stringify(balances))
+              .update(JSON.stringify([balances, lines.map((x) => x.snapshot)]))
               .digest('hex');
             if (!preview && version !== command.body.previewVersion)
               throw conflict(

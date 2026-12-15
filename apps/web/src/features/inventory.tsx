@@ -35,6 +35,9 @@ import {
 } from '../lib/drafts';
 
 export type Batch = {
+  materialId?: string;
+  productId?: string;
+  productName?: string;
   id: string;
   number: string;
   name: string;
@@ -45,7 +48,13 @@ export type Batch = {
 };
 type Trace = { batchId: string; batchSnapshot: string; weight?: string };
 type Detail = Batch & {
-  receipt?: { supplierSnapshot: string; weight: string };
+  receipts?: {
+    operationId: string;
+    operation: { effectiveDate: string; actor: { displayName: string } };
+    materialSnapshot: string;
+    supplierSnapshot: string;
+    weight: string;
+  }[];
   sources?: Trace[];
   products?: Trace[];
 };
@@ -61,11 +70,12 @@ type Movement = {
   reversedBy?: string;
 };
 type Run = {
+  actor: string;
   reversedBy?: string;
   operationId: string;
   number: string;
   effectiveDate: string;
-  inputs: (Trace & { weight: string })[];
+  inputs: (Trace & { material: string; weight: string })[];
   outputs: (Trace & { weight: string; productSnapshot: string })[];
 };
 type Posted = {
@@ -90,7 +100,8 @@ const statuses = {
   SHIPPED: 'Отгружена',
 };
 export const kg = (value: string) => {
-  const [whole, fraction] = value.split('.');
+  const [whole, digits] = value.split('.');
+  const fraction = digits?.replace(/0+$/, '') || undefined;
   return `${whole?.replace(/\B(?=(\d{3})+(?!\d))/g, '\u202f')}${fraction === undefined ? '' : `,${fraction}`} кг`;
 };
 export const displayDate = (value: string) =>
@@ -178,7 +189,7 @@ export function Batches({
   return (
     <>
       <SectionHeading
-        title={raw ? 'Партии сырья' : 'Готовая продукция'}
+        title={raw ? 'Остатки сырья' : 'Сушёная продукция'}
         action={
           canPost && (
             <Link
@@ -191,47 +202,90 @@ export function Batches({
           )
         }
       />
-      <div className="batch-filters">
-        <label>
-          Статус
-          <select
-            value={status}
-            onChange={(event) => setStatus(event.target.value)}
-          >
-            <option value="">Все статусы</option>
-            {(raw
-              ? (['RECEIVED', 'IN_PROGRESS', 'CONSUMED'] as const)
-              : (['IN_STOCK', 'DEPLETED', 'SHIPPED'] as const)
-            ).map((value) => (
-              <option key={value} value={value}>
-                {statuses[value]}
-              </option>
-            ))}
-          </select>
-        </label>
-        <BatchList key={`${kind}:${status}`} kind={kind} status={status} />
+      {raw ? (
+        <RawStock />
+      ) : (
+        <div className="batch-filters">
+          <label>
+            Статус
+            <select
+              value={status}
+              onChange={(event) => setStatus(event.target.value)}
+            >
+              <option value="">Все статусы</option>
+              {(['IN_STOCK', 'DEPLETED', 'SHIPPED'] as const).map((value) => (
+                <option key={value} value={value}>
+                  {statuses[value]}
+                </option>
+              ))}
+            </select>
+          </label>
+          <BatchList key={`${kind}:${status}`} kind={kind} status={status} />
+        </div>
+      )}
+    </>
+  );
+}
+type Group = { id: string; name: string; quantity: string; count: number };
+function RawStock() {
+  const list = useList<Group>('/raw-stock');
+  return (
+    <>
+      <ListControls list={list} />
+      <div className="records">
+        {list.result?.items.map((row) => (
+          <MaterialStock key={row.id} row={row} />
+        ))}
       </div>
     </>
   );
 }
-
-function BatchList({ kind, status }: { kind: Batch['kind']; status: string }) {
+function MaterialStock({ row }: { row: Group }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details
+      className="record-editor"
+      onToggle={(e) => setOpen(e.currentTarget.open)}
+    >
+      <summary>
+        <span>
+          <strong>
+            <span aria-hidden="true">{open ? '▾' : '▸'}</span> {row.name}
+          </strong>
+          <small className="record-meta">Партий: {row.count}</small>
+        </span>
+        <strong style={{ whiteSpace: 'nowrap' }}>{kg(row.quantity)}</strong>
+      </summary>
+      {open && <BatchList kind="RAW" materialId={row.id} status="" />}
+    </details>
+  );
+}
+function BatchList({
+  kind,
+  status,
+  materialId,
+}: {
+  materialId?: string;
+  kind: Batch['kind'];
+  status: string;
+}) {
   const list = useList<Batch>(
-    `/batches?kind=${kind}&sort=desc${status ? `&status=${status}` : ''}`,
+    `/batches?kind=${kind}&sort=desc${materialId ? `&materialId=${materialId}` : ''}${status ? `&status=${status}` : ''}`,
   );
   return (
     <>
       <ListControls list={list} />
       <DataTable
-        label={kind === 'RAW' ? 'Партии сырья' : 'Партии продукции'}
+        label={kind === 'RAW' ? 'Партии сырья' : 'Сушёная продукция'}
         rows={list.result?.items ?? []}
         identify={(batch) => batch.id}
         columns={[
           {
-            label: 'Партия',
+            label: kind === 'RAW' ? 'Партия' : 'Продукция',
             cell: (batch) => (
               <Link to={`${kindUrl(kind)}/${batch.id}`}>
-                {batch.number} · {batch.name}
+                {batch.kind === 'RAW' ? batch.number + ' · ' : ''}
+                {batch.name}
               </Link>
             ),
           },
@@ -295,8 +349,12 @@ export function BatchDetail({
   if (!batch) return <p role="status">Загрузка партии…</p>;
   return (
     <>
-      <Link to={kindUrl(batch.kind)}>К списку партий</Link>
-      <SectionHeading title={`${batch.number} · ${batch.name}`} />
+      <Link to={kindUrl(batch.kind)}>К остаткам</Link>
+      <SectionHeading
+        title={
+          batch.kind === 'RAW' ? batch.number + ' · ' + batch.name : batch.name
+        }
+      />
       <section className="panel batch-summary">
         <p>
           Остаток: <strong>{kg(batch.quantity)}</strong>
@@ -304,12 +362,13 @@ export function BatchDetail({
         <p>
           {statuses[batch.status]} · {displayDate(batch.effectiveDate)}
         </p>
-        {batch.receipt && (
-          <p>
-            Поставщик: {batch.receipt.supplierSnapshot}. Принято:{' '}
-            {kg(batch.receipt.weight)}
+        {batch.receipts?.map((item) => (
+          <p key={item.operationId}>
+            {displayDate(item.operation.effectiveDate.slice(0, 10))} ·{' '}
+            {item.operation.actor.displayName} · {item.materialSnapshot} ·
+            Поставщик: {item.supplierSnapshot}. Принято: {kg(item.weight)}
           </p>
-        )}
+        ))}
         {canPost && batch.kind === 'RAW' && batch.status !== 'CONSUMED' && (
           <Link className="button" to={`/production/new?batchId=${batch.id}`}>
             Оформить выпуск из партии
@@ -324,12 +383,14 @@ export function BatchDetail({
       />
       {canReadProduction && (
         <Link to={`/production?batchId=${batch.id}`}>
-          История выпуска по партии
+          {batch.kind === 'RAW'
+            ? 'История выпуска по партии'
+            : 'История выпуска продукции'}
         </Link>
       )}
       {canReadShipments && batch.kind === 'PRODUCT' && (
         <p>
-          <Link to={`/shipments?batchId=${batch.id}`}>Отгрузки по партии</Link>
+          <Link to={`/shipments?batchId=${batch.id}`}>История отгрузок</Link>
         </p>
       )}
       {(canReadProduction || canReadShipments) && (
@@ -353,8 +414,8 @@ function TraceList({
     <section className="panel">
       <h2>{title}</h2>
       <ul>
-        {rows.map((row) => (
-          <li key={row.batchId}>
+        {rows.map((row, index) => (
+          <li key={row.batchId + index}>
             <Link to={`${kindUrl(kind)}/${row.batchId}`}>
               {row.batchSnapshot}
             </Link>{' '}
@@ -480,7 +541,7 @@ export function ProductionHistory({
         </ActionForm>
         {impact && (
           <p>
-            Выбрана партия. <Link to="/production">Показать все партии</Link>
+            Применён фильтр по складу. <Link to="/production">Все выпуски</Link>
           </p>
         )}
       </section>
@@ -514,13 +575,17 @@ function Runs({ filter, admin }: { filter: URLSearchParams; admin: boolean }) {
           },
           { label: 'Дата', cell: (row) => displayDate(row.effectiveDate) },
           {
+            label: 'Сотрудник',
+            cell: (row) => row.actor,
+          },
+          {
             label: 'Расход',
             cell: (row) => (
               <ul className="table-lines">
                 {row.inputs.map((item) => (
                   <li key={item.batchId}>
                     <Link to={`/raw-batches/${item.batchId}`}>
-                      {item.batchSnapshot}
+                      {item.material} · {item.batchSnapshot}
                     </Link>{' '}
                     · {kg(item.weight)}
                   </li>
@@ -557,6 +622,8 @@ export function Picker<T extends { id: string }>({
   initial,
   eligible,
   optional = false,
+  onPick,
+  emptyLabel,
   shared,
 }: {
   path: string;
@@ -566,6 +633,8 @@ export function Picker<T extends { id: string }>({
   initial?: T;
   eligible?: (item: T) => boolean;
   optional?: boolean;
+  onPick?: (id: string) => void;
+  emptyLabel?: string;
   shared?: FirstPage<T>;
 }) {
   const access = useContext(DraftAccess);
@@ -626,13 +695,16 @@ export function Picker<T extends { id: string }>({
           name={name}
           value={chosen?.id ?? ''}
           required={!optional}
-          onChange={(event) =>
+          onChange={(event) => {
+            onPick?.(event.target.value);
             setSelected(
               available.find((option) => option.id === event.target.value),
-            )
-          }
+            );
+          }}
         >
-          <option value="">{optional ? 'Все' : 'Выберите из списка'}</option>
+          <option value="">
+            {optional ? (emptyLabel ?? 'Все') : 'Выберите из списка'}
+          </option>
           {available.map((option) => (
             <option value={option.id} key={option.id}>
               {option.title}
@@ -684,7 +756,7 @@ export const weight = (values: FormData, name: string) => {
 };
 export const directoryTitle = (entry: Entry) => entry.name;
 export const batchTitle = (batch: Batch) =>
-  `${batch.number} · ${batch.name} · остаток ${kg(batch.quantity)}`;
+  `${batch.kind === 'RAW' ? batch.number + ' · ' : ''}${batch.name} · остаток ${kg(batch.quantity)}`;
 
 export function useCorrectionIntent() {
   const state = useContext(storage);
@@ -718,6 +790,7 @@ export function PostingForm({
       ? undefined
       : account?.userId;
   const [draft, setDraft] = useState<Draft>();
+  const [legacy, setLegacy] = useState(false);
   const [ready, setReady] = useState(false);
   const [draftStatus, setDraftStatus] = useState('');
   const writer = useRef(new DraftWriter());
@@ -745,6 +818,13 @@ export function PostingForm({
         writer.current = new DraftWriter(value);
         fields.current = value.fields;
         setDraft(value);
+        const saved = new URLSearchParams(value.fields);
+        if (
+          ['production', 'write-offs', 'receipts'].includes(mode) &&
+          !saved.has('stockV11') &&
+          !value.pending
+        )
+          setLegacy(true);
         if (value.pending) setIntent({ ...value.pending, mode });
         setDraftStatus(
           value.state === 'conflict'
@@ -792,6 +872,58 @@ export function PostingForm({
       return false;
     }
   }
+  if (legacy && draft)
+    return (
+      <section className="panel">
+        <h2>Черновик прежней версии</h2>
+        <p>
+          Проверьте исходные данные. После открытия выберите вид сырья и партию
+          или продукцию заново. Сохранение заменит старый черновик.
+        </p>
+        <ul>
+          {draft.fields
+            .filter(
+              ([k, v]) =>
+                v &&
+                (k.endsWith('Label') ||
+                  ['weight', 'output', 'batchNumber', 'reason'].includes(k)),
+            )
+            .map(([k, v], index) => (
+              <li key={index}>
+                {(
+                  {
+                    weight: 'Вес, кг',
+                    output: 'Выпуск, кг',
+                    reason: 'Причина',
+                    batchNumber: 'Партия',
+                  } as Record<string, string>
+                )[k] ?? 'Выбор'}
+                : {v}
+              </li>
+            ))}
+        </ul>
+        <button
+          onClick={() => {
+            setDraft({
+              ...draft,
+              fields: draft.fields.filter(
+                ([key]) =>
+                  ![
+                    'batch',
+                    'batchLabel',
+                    'batchKind',
+                    'product',
+                    'productLabel',
+                  ].includes(key),
+              ),
+            });
+            setLegacy(false);
+          }}
+        >
+          Открыть для проверки
+        </button>
+      </section>
+    );
   if (
     intent &&
     (intent.mode !== mode ||
@@ -945,13 +1077,13 @@ export function PostingForm({
                   )
                 }
                 action={async (values) => {
-                  const { body, summary } = await prepare(values);
                   if (!online) {
                     await store(
                       formContainer.current?.querySelector('form') ?? undefined,
                     );
                     return;
                   }
+                  const { body, summary } = await prepare(values);
                   setError('');
                   setIntent({
                     key: crypto.randomUUID(),
@@ -965,6 +1097,9 @@ export function PostingForm({
                   });
                 }}
               >
+                {['production', 'write-offs', 'receipts'].includes(mode) && (
+                  <input type="hidden" name="stockV11" value="1" />
+                )}
                 {children}
               </ActionForm>
             </DraftInput.Provider>
@@ -1044,6 +1179,196 @@ export function PostingForm({
   );
 }
 
+function ReceiptFields() {
+  const saved = new URLSearchParams(useContext(DraftInput));
+  const [material, setMaterial] = useState(saved.get('material') ?? '');
+  const [number, setNumber] = useState(saved.get('batchNumber') ?? '');
+  const online = useContext(DraftAccess)?.online;
+  const [hint, setHint] = useState('');
+  useEffect(() => {
+    setHint('');
+    if (!material || !number.trim() || !online) return;
+    let active = true;
+    const timer = setTimeout(
+      () =>
+        void api<{ items: Batch[] }>(
+          '/batches?kind=RAW&' +
+            new URLSearchParams({
+              materialId: material,
+              number: number.trim(),
+            }),
+        )
+          .then(({ items }) => {
+            if (active && items[0])
+              setHint(
+                'Пополнение существующей партии. Сейчас на складе: ' +
+                  kg(items[0].quantity),
+              );
+          })
+          .catch(() => {
+            if (active) setHint('Не удалось проверить номер партии');
+          }),
+      250,
+    );
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [material, number, online]);
+  return (
+    <>
+      <Picker
+        path="/directories/material-types"
+        label="Вид сырья"
+        name="material"
+        title={directoryTitle}
+        eligible={(item) => item.active}
+        onPick={setMaterial}
+      />
+      <Picker
+        path="/directories/suppliers"
+        label="Поставщик"
+        name="supplier"
+        title={directoryTitle}
+        eligible={(item) => item.active}
+      />
+      <BatchNumber manual onChange={setNumber} />
+      {hint && <p role="status">{hint}</p>}
+    </>
+  );
+}
+const missingLink =
+  'Для этого сырья не настроена сушёная продукция. Обратитесь к администратору.';
+export function RawSelection({
+  initial,
+  production = false,
+}: {
+  initial?: Batch;
+  production?: boolean;
+}) {
+  const fields = useContext(DraftInput);
+  const saved = new URLSearchParams(fields);
+  const online = useContext(DraftAccess)?.online ?? true;
+  const start = saved.get('material') ?? initial?.materialId ?? '';
+  const [material, setMaterial] = useState(start);
+  const [id, setId] = useState(saved.get('batch') ?? initial?.id ?? '');
+  const [detail, setDetail] = useState<Batch>();
+  const [error, setError] = useState('');
+  const [changed, setChanged] = useState(false);
+  useEffect(() => {
+    setError('');
+    setDetail(undefined);
+    if (!id || !online || !material) return;
+    let active = true;
+    void api<{ items: Batch[] }>(
+      '/batches?kind=RAW&batchId=' + encodeURIComponent(id) + '&available=true',
+    )
+      .then(({ items }) => {
+        const row = items[0];
+        if (active) {
+          if (!row)
+            setError('Партия недоступна или израсходована. Выберите другую.');
+          else if (row.materialId !== material)
+            setError('Проверьте вид сырья и выберите партию повторно.');
+          else setDetail(row);
+        }
+      })
+      .catch((reason) => {
+        if (active) setError(message(reason));
+      });
+    return () => {
+      active = false;
+    };
+  }, [material, id, online]);
+  const batch = detail?.id === id ? detail : undefined;
+  return (
+    <>
+      <Picker
+        path="/directories/material-types"
+        name="material"
+        label="Вид сырья"
+        title={directoryTitle}
+        initial={
+          initial?.materialId
+            ? { id: initial.materialId, name: initial.name, active: true }
+            : undefined
+        }
+        onPick={(v) => {
+          setChanged(true);
+          setMaterial(v);
+          setId('');
+        }}
+      />
+      {material && (
+        <DraftInput.Provider value={changed ? [] : fields}>
+          <Picker
+            key={material}
+            path={'/batches?kind=RAW&available=true&materialId=' + material}
+            label="Партия сырья"
+            name="batch"
+            title={batchTitle}
+            initial={changed ? undefined : initial}
+            onPick={setId}
+          />
+        </DraftInput.Provider>
+      )}
+      {error && <p role="alert">{error}</p>}
+      {id && material && online && !batch && !error && (
+        <p role="status">Проверяем остаток…</p>
+      )}
+      {batch && (
+        <p>
+          Доступно: <strong>{kg(batch.quantity)}</strong>
+        </p>
+      )}
+      {production && (
+        <>
+          <input name="product" type="hidden" value={batch?.productId ?? ''} />
+          <input
+            name="productLabel"
+            type="hidden"
+            value={batch?.productName ?? ''}
+          />
+          {batch &&
+            (batch.productId ? (
+              <p>
+                Сушёная продукция: <strong>{batch.productName}</strong>
+              </p>
+            ) : (
+              <p role="alert" className="error">
+                {missingLink}
+              </p>
+            ))}
+          {!online && (
+            <small>Продукция и остаток будут проверены после подключения</small>
+          )}
+        </>
+      )}
+    </>
+  );
+}
+export function BatchNumber({
+  manual = false,
+  onChange,
+}: {
+  manual?: boolean;
+  onChange?: (value: string) => void;
+}) {
+  const fields = new URLSearchParams(useContext(DraftInput));
+  return (
+    <label>
+      Номер партии
+      <input
+        name="batchNumber"
+        maxLength={120}
+        required={manual}
+        placeholder={manual ? 'Введите номер' : 'Автоматически'}
+        onChange={(e) => onChange?.(e.target.value)}
+        defaultValue={fields.get('batchNumber') ?? ''}
+      />
+    </label>
+  );
+}
 export function PostStock({ mode }: { mode: 'receipts' | 'production' }) {
   const [params] = useSearchParams();
   const sourceId = mode === 'production' ? params.get('batchId') : null;
@@ -1081,6 +1406,10 @@ export function PostStock({ mode }: { mode: 'receipts' | 'production' }) {
             weight: first,
           };
         else {
+          if (!field(values, 'product'))
+            throw Error(
+              'Проверьте партию и соответствие сушёной продукции перед выпуском',
+            );
           const output = weight(values, 'output');
           const error = productionWeightError(first, output);
           if (error) throw new Error(error);
@@ -1092,41 +1421,18 @@ export function PostStock({ mode }: { mode: 'receipts' | 'production' }) {
             ],
           };
         }
-        return { body, summary };
+        const batchNumber = field(values, 'batchNumber').trim();
+        if (!batchNumber) throw Error('Введите номер партии');
+        return {
+          body: { ...body, batchNumber },
+          summary: summary + (batchNumber ? ' Партия ' + batchNumber : ''),
+        };
       }}
     >
       {raw ? (
-        <>
-          <Picker
-            path="/directories/material-types"
-            label="Вид сырья"
-            name="material"
-            title={directoryTitle}
-          />
-          <Picker
-            path="/directories/suppliers"
-            label="Поставщик"
-            name="supplier"
-            title={directoryTitle}
-          />
-        </>
+        <ReceiptFields />
       ) : (
-        <>
-          <Picker
-            key={preselected?.id ?? 'available'}
-            path="/batches?kind=RAW&available=true"
-            label="Партия сырья"
-            name="batch"
-            title={batchTitle}
-            initial={preselected}
-          />
-          <Picker
-            path="/directories/product-types"
-            label="Вид продукции"
-            name="product"
-            title={directoryTitle}
-          />
-        </>
+        <RawSelection key={preselected?.id} initial={preselected} production />
       )}
       <RequiredField label={raw ? 'Вес сырья, кг' : 'Расход сырья, кг'}>
         <DraftText name="weight" />
@@ -1136,6 +1442,7 @@ export function PostStock({ mode }: { mode: 'receipts' | 'production' }) {
           <DraftText name="output" />
         </RequiredField>
       )}
+      {!raw && <BatchNumber manual />}
     </PostingForm>
   );
 }

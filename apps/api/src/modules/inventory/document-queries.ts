@@ -9,9 +9,8 @@ import type {
 
 type Filter = z.infer<typeof datesQuery>;
 export const canReadShipments = (roles: RoleCode[]) =>
-  roles.some((role) => role === 'S' || role === 'A' || role === 'B');
-export const canReadAudit = (roles: RoleCode[]) =>
-  roles.includes('A') || roles.includes('B');
+  roles.some((role) => role === 'S' || role === 'A');
+export const canReadAudit = (roles: RoleCode[]) => roles.includes('A');
 const numberFilter = (value?: string) =>
   value ? { contains: value, mode: 'insensitive' as const } : undefined;
 const range = ({ dateFrom, dateTo }: Filter) => ({
@@ -87,8 +86,13 @@ export async function listShipments(
   );
 }
 
-export async function listWriteOffs(db: PrismaClient, filter: Filter) {
+export async function listWriteOffs(
+  db: PrismaClient,
+  filter: Filter,
+  kind?: 'RAW' | 'PRODUCT',
+) {
   const where: Prisma.WriteOffWhereInput = {
+    batch: { kind },
     batchId: filter.batchId,
     operation: { effectiveDate: range(filter) },
     OR: filter.search

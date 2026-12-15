@@ -6,7 +6,6 @@ import type { Role } from '../../lib/api';
 export const labels: Record<Role, string> = {
   P: 'Производство',
   S: 'Отгрузки',
-  B: 'Бухгалтер',
   A: 'Администратор',
 };
 export const field = (data: FormData, name: string) =>

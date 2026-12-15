@@ -7,7 +7,6 @@ const accounts: { login: string; name: string; roles: RoleCode[] }[] = [
   { login: 'demo.admin', name: 'Демо администратор', roles: ['A'] },
   { login: 'demo.production', name: 'Демо производство', roles: ['P'] },
   { login: 'demo.shipping', name: 'Демо отгрузки', roles: ['S'] },
-  { login: 'demo.accounting', name: 'Демо бухгалтер', roles: ['B'] },
 ];
 
 async function run() {

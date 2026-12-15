@@ -31,6 +31,9 @@ backups/
 *.backup.sql
 
 # Logs, caches, and temporary files
+# Local customer spreadsheets and mapping decisions
+*.xlsx
+mapping.json
 *.log
 .cache/
 .tmp/

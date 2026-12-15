@@ -190,16 +190,17 @@ function App() {
   }, [network]);
   const access = permissions(account?.roles ?? []);
   const admin = access.admin;
-  const allDirectories = admin || account?.roles.includes('B');
+  const allDirectories = admin;
   const allowed = (
     Object.keys(directories) as (keyof typeof directories)[]
   ).filter(
     (key) =>
       allDirectories ||
-      (key === 'customers'
-        ? account?.roles.includes('S')
-        : account?.roles.includes('P') ||
-          (key === 'product-types' && account?.roles.includes('S'))),
+      (key !== 'skus' &&
+        (key === 'customers'
+          ? account?.roles.includes('S')
+          : account?.roles.includes('P') ||
+            (key === 'product-types' && account?.roles.includes('S')))),
   );
   const directoryPath = admin ? '/admin/directories' : '/directories';
   const {
@@ -322,10 +323,10 @@ function App() {
       ? [
           ['/raw-batches/new', 'Приём сырья'],
           ['/production/new', 'Выпуск продукции'],
-          ['/write-offs/new', 'Списание'],
         ]
       : []),
     ...(canShip ? [['/shipments/new', 'Отгрузка']] : []),
+    ...(canPost || canShip ? [['/write-offs/new', 'Списание']] : []),
   ];
   return (
     <InventoryState
@@ -500,12 +501,12 @@ function App() {
             <Route
               path="/write-offs"
               element={
-                canReadProduction ? (
+                canPost || canShip ? (
                   <DocumentHistory
                     admin={admin}
                     key="write-offs"
                     kind="write-offs"
-                    canPost={canPost}
+                    canPost={canPost || canShip}
                   />
                 ) : (
                   denied
@@ -515,8 +516,18 @@ function App() {
             <Route
               path="/write-offs/new"
               element={
-                canPost ? (
-                  <ExpenseForm key="write-off" kind="WRITE_OFF" />
+                canPost || canShip ? (
+                  <ExpenseForm
+                    key="write-off"
+                    kind="WRITE_OFF"
+                    only={
+                      canPost && canShip
+                        ? undefined
+                        : canPost
+                          ? 'RAW'
+                          : 'PRODUCT'
+                    }
+                  />
                 ) : (
                   denied
                 )

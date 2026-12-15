@@ -10,7 +10,6 @@ datasource db {
 enum RoleCode {
   P
   S
-  B
   A
 }
 
@@ -81,28 +80,62 @@ model Session {
 }
 
 model MaterialType {
-  id             String   @id @default(uuid()) @db.Uuid
+  productTypeId  String?      @map("product_type_id") @db.Uuid
+  productType    ProductType? @relation(fields: [productTypeId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  note           String?
+  id             String       @id @default(uuid()) @db.Uuid
   name           String
-  nameNormalized String   @unique @map("name_normalized")
-  active         Boolean  @default(true)
-  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  nameNormalized String       @unique @map("name_normalized")
+  active         Boolean      @default(true)
+  createdAt      DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
   batches        Batch[]
 
+  @@index([productTypeId])
   @@map("material_types")
 }
 
 model ProductType {
-  id             String   @id @default(uuid()) @db.Uuid
+  materials      MaterialType[]
+  skus           Sku[]
+  id             String         @id @default(uuid()) @db.Uuid
   name           String
-  nameNormalized String   @unique @map("name_normalized")
-  active         Boolean  @default(true)
-  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  nameNormalized String         @unique @map("name_normalized")
+  active         Boolean        @default(true)
+  createdAt      DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
   batches        Batch[]
 
   @@map("product_types")
 }
 
+model Sku {
+  id            String         @id @default(uuid()) @db.Uuid
+  name          String
+  article       String         @unique
+  code          String         @unique
+  brand         String?
+  packGrams     Int            @map("pack_grams")
+  productTypeId String         @map("product_type_id") @db.Uuid
+  productType   ProductType    @relation(fields: [productTypeId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  active        Boolean        @default(true)
+  items         ShipmentItem[]
+
+  @@index([productTypeId])
+  @@map("skus")
+}
+
+model Partner {
+  id             String    @id @default(uuid()) @db.Uuid
+  name           String
+  nameNormalized String    @unique @map("name_normalized")
+  supplier       Supplier?
+  customer       Customer?
+
+  @@map("partners")
+}
+
 model Supplier {
+  partnerId      String?   @unique @map("partner_id") @db.Uuid
+  partner        Partner?  @relation(fields: [partnerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   id             String    @id @default(uuid()) @db.Uuid
   name           String
   nameNormalized String    @unique @map("name_normalized")
@@ -114,6 +147,8 @@ model Supplier {
 }
 
 model Customer {
+  partnerId      String?    @unique @map("partner_id") @db.Uuid
+  partner        Partner?   @relation(fields: [partnerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   id             String     @id @default(uuid()) @db.Uuid
   name           String
   nameNormalized String     @unique @map("name_normalized")
@@ -125,23 +160,24 @@ model Customer {
 }
 
 model Batch {
-  id             String            @id @default(uuid()) @db.Uuid
+  id             String             @id @default(uuid()) @db.Uuid
   kind           BatchKind
-  number         String            @unique
-  materialTypeId String?           @map("material_type_id") @db.Uuid
-  materialType   MaterialType?     @relation(fields: [materialTypeId], references: [id], onDelete: Restrict, onUpdate: Restrict)
-  productTypeId  String?           @map("product_type_id") @db.Uuid
-  productType    ProductType?      @relation(fields: [productTypeId], references: [id], onDelete: Restrict, onUpdate: Restrict)
-  effectiveDate  DateTime          @map("effective_date") @db.Date
-  createdAt      DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
-  receipt        Receipt?
+  number         String
+  materialTypeId String?            @map("material_type_id") @db.Uuid
+  materialType   MaterialType?      @relation(fields: [materialTypeId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  productTypeId  String?            @map("product_type_id") @db.Uuid
+  productType    ProductType?       @relation(fields: [productTypeId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  effectiveDate  DateTime           @map("effective_date") @db.Date
+  createdAt      DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  receipts       Receipt[]
   inputs         ProductionInput[]
-  outputs        ProductionOutput?
+  outputs        ProductionOutput[]
   shipmentItems  ShipmentItem[]
   writeOffs      WriteOff[]
   movements      StockMovement[]
   balance        StockBalance?
 
+  @@unique([materialTypeId, number])
   @@index([kind, number])
   @@index([materialTypeId])
   @@index([productTypeId])
@@ -173,7 +209,7 @@ model Operation {
 model Receipt {
   operationId      String    @id @map("operation_id") @db.Uuid
   operation        Operation @relation(fields: [operationId], references: [id], onDelete: Restrict, onUpdate: Restrict)
-  batchId          String    @unique @map("batch_id") @db.Uuid
+  batchId          String    @map("batch_id") @db.Uuid
   batch            Batch     @relation(fields: [batchId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   supplierId       String    @map("supplier_id") @db.Uuid
   supplier         Supplier  @relation(fields: [supplierId], references: [id], onDelete: Restrict, onUpdate: Restrict)
@@ -183,13 +219,14 @@ model Receipt {
   batchSnapshot    String    @map("batch_snapshot")
 
   @@index([supplierId])
+  @@index([batchId])
   @@map("receipts")
 }
 
 model ProductionRun {
   operationId String             @id @map("operation_id") @db.Uuid
   operation   Operation          @relation(fields: [operationId], references: [id], onDelete: Restrict, onUpdate: Restrict)
-  number      String             @unique
+  number      String
   inputs      ProductionInput[]
   outputs     ProductionOutput[]
 
@@ -211,20 +248,28 @@ model ProductionInput {
 }
 
 model ProductionOutput {
+  legacyBatchId   String?       @map("legacy_batch_id") @db.Uuid
   id              String        @id @default(uuid()) @db.Uuid
   runId           String        @map("run_id") @db.Uuid
   run             ProductionRun @relation(fields: [runId], references: [operationId], onDelete: Restrict, onUpdate: Restrict)
-  batchId         String        @unique @map("batch_id") @db.Uuid
+  batchId         String        @map("batch_id") @db.Uuid
   batch           Batch         @relation(fields: [batchId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   weight          Decimal       @db.Decimal(15, 3)
   batchSnapshot   String        @map("batch_snapshot")
   productSnapshot String        @map("product_snapshot")
 
   @@index([runId])
+  @@index([batchId])
   @@map("production_outputs")
 }
 
+enum ShipmentStatus {
+  SHIPPED
+  DELIVERED
+}
+
 model Shipment {
+  status           ShipmentStatus @default(SHIPPED)
   operationId      String         @id @map("operation_id") @db.Uuid
   operation        Operation      @relation(fields: [operationId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   number           String         @unique
@@ -238,6 +283,13 @@ model Shipment {
 }
 
 model ShipmentItem {
+  legacyBatchId   String?  @map("legacy_batch_id") @db.Uuid
+  skuId           String?  @map("sku_id") @db.Uuid
+  sku             Sku?     @relation(fields: [skuId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  article         String?
+  skuName         String?  @map("sku_name")
+  packGrams       Int?     @map("pack_grams")
+  packs           Int?
   id              String   @id @default(uuid()) @db.Uuid
   shipmentId      String   @map("shipment_id") @db.Uuid
   shipment        Shipment @relation(fields: [shipmentId], references: [operationId], onDelete: Restrict, onUpdate: Restrict)
@@ -247,13 +299,14 @@ model ShipmentItem {
   batchSnapshot   String   @map("batch_snapshot")
   productSnapshot String   @map("product_snapshot")
 
-  @@unique([shipmentId, batchId])
+  @@unique([shipmentId, skuId])
   @@index([batchId])
   @@map("shipment_items")
 }
 
 model WriteOff {
-  number           String    @unique
+  legacyBatchId String?   @map("legacy_batch_id") @db.Uuid
+  number        String    @unique
   operationId   String    @id @map("operation_id") @db.Uuid
   operation     Operation @relation(fields: [operationId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   batchId       String    @map("batch_id") @db.Uuid
@@ -281,6 +334,7 @@ model Correction {
 }
 
 model StockMovement {
+  legacyBatchId String?   @map("legacy_batch_id") @db.Uuid
   id            String    @id @default(uuid()) @db.Uuid
   operationId   String    @map("operation_id") @db.Uuid
   operation     Operation @relation(fields: [operationId], references: [id], onDelete: Restrict, onUpdate: Restrict)
