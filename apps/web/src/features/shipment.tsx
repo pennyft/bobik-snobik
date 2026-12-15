@@ -1,0 +1,526 @@
+import { useContext, useEffect, useState, useRef } from 'react';
+import {
+  weightInGrams,
+  normalizeWeightInput,
+  packingGrams,
+} from '@bobik/shared/weight';
+import { api, type Entry } from '../lib/api';
+import { DraftAccess, DraftInput } from '../lib/drafts';
+import { Picker, kg, directoryTitle, type Batch } from './inventory';
+import { field, message, RequiredField } from './access/forms';
+import { useList } from './access/admin';
+
+type Sku = {
+  brand?: string;
+  id: string;
+  name: string;
+  article: string;
+  packGrams: number;
+  version: string;
+};
+type Line = {
+  id: number;
+  product: string;
+  name: string;
+  quantity: string;
+  sku: string;
+  version: string;
+  grams: number;
+  packs: string;
+  bad: string;
+  waste: string;
+  changed?: boolean;
+};
+type Check = {
+  customer: string;
+  balances: { id: string; quantity: string }[];
+  items: {
+    skuId: string;
+    skuName: string;
+    article: string;
+    productSnapshot: string;
+    packGrams: number;
+    batchId: string;
+    weight: string;
+    packs: number;
+  }[];
+};
+const skuPath = (id: string) => '/skus?productTypeId=' + id;
+const products = '/batches?kind=PRODUCT&available=true';
+export const mass = (grams: bigint) =>
+  kg(
+    (grams / 1000n).toString() +
+      '.' +
+      (grams % 1000n).toString().padStart(3, '0'),
+  );
+const amount = (grams: number, packs: string) =>
+  grams > 0 &&
+  Number.isInteger(Number(packs)) &&
+  Number(packs) > 0 &&
+  Number(packs) <= 2147483647
+    ? BigInt(grams) * BigInt(Number(packs))
+    : 0n;
+function createRow(id: number, values = new URLSearchParams()): Line {
+  const get = (key: string) => values.get(key + '-' + id) ?? '';
+  return {
+    id,
+    product: get('product'),
+    name: values.get('product-' + id + 'Label') ?? '',
+    quantity: get('quantity'),
+    sku: get('sku'),
+    version: get('version'),
+    grams: Number(get('grams')),
+    packs: get('packs'),
+    bad: get('bad'),
+    waste: get('waste'),
+  };
+}
+const normalizedWaste = (s: string) => normalizeWeightInput(s.trim() || '0');
+const validKg = (s: string) => /^(?:0|[1-9]\d{0,11})(?:\.\d{1,3})?$/.test(s);
+
+export function ProductLines({
+  correction = false,
+  packing = false,
+}: {
+  packing?: boolean;
+  correction?: boolean;
+}) {
+  const fields = useContext(DraftInput);
+  const saved = new URLSearchParams(fields);
+  const online = useContext(DraftAccess)?.online ?? true;
+
+  const [rows, setRows] = useState(() => {
+    const ids = saved.getAll('shipmentRow');
+    return ids.length
+      ? ids.map((id) => createRow(Number(id), saved))
+      : [createRow(0)];
+  });
+  const [next, setNext] = useState(
+    () => Math.max(...rows.map((r) => r.id)) + 1,
+  );
+  const credit = new Map<string, bigint>();
+  if (correction)
+    for (const id of saved.getAll('shipmentRow')) {
+      const line = createRow(Number(id), saved);
+      credit.set(
+        line.product,
+        (credit.get(line.product) ?? 0n) + amount(line.grams, line.packs),
+      );
+    }
+  const first = useList<Batch>(products, online);
+  const common = rows[0]?.product ?? '';
+  const catalog = useList<Sku>(skuPath(common), online && !!common);
+  const [notice, setNotice] = useState('');
+  const [stocks, setStocks] = useState<Record<string, string>>({});
+  const draftRows = useRef(rows);
+  useEffect(() => {
+    draftRows.current = rows;
+  }, [rows]);
+  useEffect(() => {
+    if (!online) return;
+    const selected = draftRows.current.filter((r) => r.sku);
+    if (!selected.length) return;
+    let active = true;
+    const ids = [...new Set(selected.map((r) => r.sku))].join(',');
+    void api<{ items: Sku[]; balances: Check['balances'] }>(
+      '/skus?pageSize=100&skuIds=' + encodeURIComponent(ids),
+    )
+      .then((result) => {
+        if (!active) return;
+        setStocks(
+          Object.fromEntries(result.balances.map((b) => [b.id, b.quantity])),
+        );
+        if (
+          selected.some(
+            (r) =>
+              !result.items.some(
+                (s) => s.id === r.sku && s.version === r.version,
+              ),
+          )
+        )
+          setNotice(
+            'Товар или фасовка изменились. Выберите товар заново и проверьте вес.',
+          );
+      })
+      .catch((e) => {
+        if (active) setNotice(message(e));
+      });
+    return () => {
+      active = false;
+    };
+  }, [online]);
+  const totals = new Map<string, bigint>();
+  let total = 0n,
+    loss = 0n;
+  for (const row of rows) {
+    const waste = normalizedWaste(row.waste);
+    const rejected = packing
+      ? amount(row.grams, row.bad) +
+        (validKg(waste) ? weightInGrams(waste) : 0n)
+      : 0n;
+    const grams = amount(row.grams, row.packs) + rejected;
+    loss += rejected;
+    total += grams;
+    if (row.product)
+      totals.set(row.product, (totals.get(row.product) ?? 0n) + grams);
+  }
+  function update(id: number, patch: Partial<Line>) {
+    if (patch.sku !== undefined) setNotice('');
+    setRows((current) =>
+      current.map((r) => (r.id === id ? { ...r, ...patch } : r)),
+    );
+  }
+  return (
+    <>
+      {!packing && (
+        <>
+          <input type="hidden" name="shipmentV11" value="1" />
+          <Picker<Entry>
+            path="/directories/customers"
+            label="Покупатель"
+            name="customer"
+            title={directoryTitle}
+            eligible={(x) => x.active}
+          />
+        </>
+      )}
+      {notice && <p role="alert">{notice}</p>}
+      {rows.map((row, index) => {
+        const { id, product } = row;
+        const quantity = stocks[product] ?? row.quantity;
+        return (
+          <fieldset className="form-fields stock-line" key={id}>
+            <legend>Позиция {index + 1}</legend>
+            <input type="hidden" name="shipmentRow" value={id} />
+            <input type="hidden" name={'grams-' + id} value={row.grams} />
+            <input type="hidden" name={'version-' + id} value={row.version} />
+            <input type="hidden" name={'quantity-' + id} value={quantity} />
+            <Picker
+              path={products}
+              shared={first}
+              label={'Сушёная продукция ' + (index + 1)}
+              name={'product-' + id}
+              title={(b) => b.name}
+              metadata={(b) => ({ quantity: b.quantity })}
+              onPick={(product, option) =>
+                update(id, {
+                  product,
+                  name: option?.title ?? '',
+                  quantity: option?.quantity ?? '',
+                  sku: '',
+                  version: '',
+                  grams: 0,
+                  changed: true,
+                })
+              }
+            />
+            {product && (
+              <>
+                <small>
+                  {correction ? 'Сейчас на складе' : 'Доступно'}:{' '}
+                  {quantity ? kg(quantity) : 'проверяем…'}
+                </small>
+                <DraftInput.Provider value={row.changed ? [] : fields}>
+                  <Picker<Sku>
+                    key={product}
+                    path={skuPath(product)}
+                    shared={product === common ? catalog : undefined}
+                    label={'Товар ' + (index + 1)}
+                    name={'sku-' + id}
+                    title={(s) =>
+                      s.article +
+                      ' · ' +
+                      s.name +
+                      (packing && s.brand ? ' · ' + s.brand : '') +
+                      ' · ' +
+                      s.packGrams +
+                      ' г'
+                    }
+                    metadata={(s) => ({
+                      version: s.version,
+                      packGrams: s.packGrams,
+                    })}
+                    onPick={(sku, option) =>
+                      update(id, {
+                        sku,
+                        version: option?.version ?? '',
+                        grams: option?.packGrams ?? 0,
+                      })
+                    }
+                  />
+                </DraftInput.Provider>
+                <RequiredField
+                  label={
+                    (packing ? 'Годных пачек ' : 'Количество пачек ') +
+                    (index + 1)
+                  }
+                >
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    min={1}
+                    step={1}
+                    max={2147483647}
+                    name={'packs-' + id}
+                    required
+                    value={row.packs}
+                    onChange={(e) => update(id, { packs: e.target.value })}
+                  />
+                </RequiredField>
+                {row.grams > 0 && (
+                  <strong>
+                    {row.grams} г × {row.packs || '—'} пач. ·{' '}
+                    {mass(amount(row.grams, row.packs))}
+                  </strong>
+                )}
+                {packing && (
+                  <div className="pack-loss">
+                    <label>
+                      Брак пачек {index + 1}
+                      <input
+                        type="number"
+                        min={0}
+                        max={2147483647}
+                        step={1}
+                        inputMode="numeric"
+                        placeholder="0"
+                        name={'bad-' + id}
+                        value={row.bad}
+                        onChange={(e) => update(id, { bad: e.target.value })}
+                      />
+                    </label>
+                    <label>
+                      Брак без упаковки, кг {index + 1}
+                      <input
+                        inputMode="decimal"
+                        placeholder="0"
+                        name={'waste-' + id}
+                        value={row.waste}
+                        onChange={(e) => update(id, { waste: e.target.value })}
+                      />
+                    </label>
+                  </div>
+                )}
+              </>
+            )}
+            {rows.length > 1 && (
+              <button
+                type="button"
+                data-draft-row
+                className="secondary"
+                onClick={() => setRows(rows.filter((r) => r.id !== id))}
+              >
+                Убрать строку {index + 1}
+              </button>
+            )}
+          </fieldset>
+        );
+      })}
+      <button
+        type="button"
+        data-draft-row
+        className="secondary"
+        disabled={rows.length >= 100}
+        onClick={() => {
+          setRows([...rows, createRow(next)]);
+          setNext(next + 1);
+        }}
+      >
+        Добавить товар
+      </button>
+      {packing && loss > 0n && (
+        <RequiredField label="Причина брака">
+          <textarea
+            name="reason"
+            required
+            rows={2}
+            maxLength={500}
+            defaultValue={saved.get('reason') ?? ''}
+          />
+        </RequiredField>
+      )}
+      <section aria-live="polite">
+        <h2>
+          {packing ? 'Общий расход' : 'Итого'} {mass(total)}
+        </h2>
+        {packing && (
+          <p>
+            Годная продукция {mass(total - loss)} · Брак {mass(loss)}
+          </p>
+        )}
+        {[...totals].map(([id, used]) => {
+          const row = rows.find((r) => r.product === id)!;
+          const quantity = stocks[id] ?? row.quantity;
+          const left =
+            weightInGrams(quantity || '0') + (credit.get(id) ?? 0n) - used;
+          return (
+            <p key={id} className={left < 0 ? 'error' : ''}>
+              {row.name} · расход {mass(used)} ·{' '}
+              {left < 0
+                ? 'не хватает ' + mass(-left)
+                : 'останется ' + mass(left)}
+              {row.quantity && quantity !== row.quantity
+                ? ' · остаток изменился'
+                : ''}
+            </p>
+          );
+        })}
+      </section>
+    </>
+  );
+}
+
+function selectedItems(values: FormData) {
+  const ids = values.getAll('shipmentRow').map(String);
+  const items = ids.map((id) => ({
+    skuId: field(values, 'sku-' + id),
+    packs: Number(field(values, 'packs-' + id)),
+    version: field(values, 'version-' + id),
+  }));
+  if (
+    !items.length ||
+    items.some((x) => !x.version || !Number.isInteger(x.packs) || x.packs <= 0)
+  )
+    throw Error(
+      'Выберите товары и укажите целое положительное количество пачек',
+    );
+  if (new Set(items.map((x) => x.skuId)).size !== items.length)
+    throw Error('Выберите разные товары');
+  return { ids, items };
+}
+
+type Forecast = {
+  balances: { number: string; quantity: string; packs?: string }[];
+};
+export async function packPreview(
+  mode: 'packing' | 'pack-write-offs',
+  body: object,
+) {
+  const result = await api<Forecast>('/' + mode + '/preview', 'POST', body);
+  return result.balances
+    .map(
+      (b) =>
+        b.number +
+        ' · ' +
+        (b.packs !== undefined ? b.packs + ' пач. · ' : '') +
+        kg(b.quantity),
+    )
+    .join('\n');
+}
+
+export async function checkPacking(values: FormData) {
+  const { ids, items } = selectedItems(values);
+  let good = 0n,
+    loss = 0n;
+  const details: string[] = [];
+  const rows = items.map((item, index) => {
+    const id = ids[index]!;
+    const badPacks = Number(field(values, 'bad-' + id) || 0);
+    const wasteKg = normalizedWaste(field(values, 'waste-' + id));
+    if (
+      !Number.isInteger(badPacks) ||
+      badPacks < 0 ||
+      badPacks > 2147483647 ||
+      !validKg(wasteKg)
+    )
+      throw Error(
+        'Проверьте брак в строке ' +
+          (index + 1) +
+          '. Укажите целое количество пачек и вес с точностью до грамма.',
+      );
+    const grams = Number(field(values, 'grams-' + id));
+    const result = packingGrams(grams, item.packs, badPacks, wasteKg);
+    good += result.good;
+    loss += result.loss;
+    details.push(
+      field(values, 'sku-' + id + 'Label') +
+        ' · ' +
+        item.packs +
+        ' годных · ' +
+        mass(result.good) +
+        (badPacks ? ' · брак ' + badPacks + ' пач.' : '') +
+        (weightInGrams(wasteKg) ? ' · без упаковки ' + kg(wasteKg) : ''),
+    );
+    return {
+      ...item,
+      productTypeId: field(values, 'product-' + id),
+      badPacks,
+      wasteKg,
+    };
+  });
+  const reason = field(values, 'reason').trim() || undefined;
+  if (loss && !reason) throw Error('Укажите причину брака.');
+  const body = { items: rows, reason };
+  const forecast = await packPreview('packing', body);
+  return {
+    body,
+    summary: [
+      ...details,
+      'Годная продукция: ' + mass(good),
+      'Брак: ' + mass(loss) + (reason ? ' · ' + reason : ''),
+      'Общий расход: ' + mass(good + loss),
+      '',
+      'Остатки после подтверждения',
+      forecast,
+    ].join('\n'),
+  };
+}
+
+export async function checkShipment(values: FormData) {
+  const { ids, items } = selectedItems(values);
+  const body = { customerId: field(values, 'customer'), items };
+  const check = await api<Check>('/shipments/check', 'POST', body);
+  const remaining = new Map(
+    check.balances.map((b) => [b.id, weightInGrams(b.quantity)]),
+  );
+  let total = 0n;
+  const details = check.items.map((item) => {
+    const grams = weightInGrams(item.weight);
+    total += grams;
+    const left = (remaining.get(item.batchId) ?? 0n) - grams;
+    if (left < 0n)
+      throw Error(
+        'Недостаточно продукции: ' +
+          item.productSnapshot +
+          '. Проверьте суммарный вес всех фасовок.',
+      );
+    remaining.set(item.batchId, left);
+    return (
+      item.article +
+      ' · ' +
+      item.skuName +
+      ' · ' +
+      item.packGrams +
+      ' г × ' +
+      item.packs +
+      ' пач. = ' +
+      mass(grams)
+    );
+  });
+  const changed = check.balances.some((b) =>
+    ids.some(
+      (id) =>
+        field(values, 'product-' + id) === b.id &&
+        field(values, 'quantity-' + id) !== b.quantity,
+    ),
+  );
+  const after = [...remaining].map(
+    ([product, qty]) =>
+      check.items.find((item) => item.batchId === product)?.productSnapshot +
+      ': ' +
+      mass(qty),
+  );
+  return {
+    body,
+    summary:
+      (changed ? 'Остатки изменились. Проверьте новые значения. ' : '') +
+      check.customer +
+      ' · ' +
+      '\n' +
+      details.join('\n') +
+      '\nИтого ' +
+      mass(total) +
+      '\nПосле отгрузки: ' +
+      after.join('; '),
+  };
+}

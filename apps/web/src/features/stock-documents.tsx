@@ -1,3 +1,6 @@
+import { ProductLines, checkShipment } from './shipment';
+import { weightInGrams } from '@bobik/shared/weight';
+import { mass } from './shipment';
 import { useContext, useEffect, useState } from 'react';
 import { Link, Navigate, useSearchParams } from 'react-router';
 import { Plus } from 'lucide-react';
@@ -31,7 +34,15 @@ const labels: Record<Kind, string> = {
   WRITE_OFF: 'Списание',
 };
 const operationLabel = (kind: string) =>
-  kind === 'CORRECTION' ? 'Сторно' : (labels[kind as Kind] ?? kind);
+  kind === 'PACKING'
+    ? 'Фасовка'
+    : kind === 'PACK_WRITE_OFF'
+      ? 'Брак пачек'
+      : kind === 'OVEN_LOAD'
+        ? 'В печи'
+        : kind === 'CORRECTION'
+          ? 'Сторно'
+          : (labels[kind as Kind] ?? kind);
 type Source = {
   id: string;
   operationId: string;
@@ -42,6 +53,14 @@ type Source = {
 };
 type Stamp = Source & { actor: string; createdAt: string };
 type Shipment = Stamp & {
+  status: 'SHIPPED' | 'DELIVERED';
+  delivery: {
+    id: string;
+    at: string;
+    actor: string;
+    reason?: string;
+    action: string;
+  }[];
   customerSnapshot: string;
   items: {
     batchId: string;
@@ -56,12 +75,16 @@ type Shipment = Stamp & {
   }[];
 };
 type WriteOff = Stamp & {
+  isDefect?: boolean;
   batchId: string;
   batchSnapshot: string;
   weight: string;
   reason: string;
 };
 type Correction = Stamp & {
+  packing?: boolean;
+  isDefect?: boolean;
+  drying?: boolean;
   correction?: {
     reason: string;
     originalOperationId: string;
@@ -285,6 +308,7 @@ function makeDocument(
     const items = ids.map((id) => ({
       skuId: field(values, 'sku-' + id),
       packs: Number(field(values, 'packs-' + id)),
+      version: field(values, 'version-' + id) || undefined,
     }));
     if (new Set(items.map((x) => x.skuId)).size !== items.length)
       throw new Error('Выберите разные товары');
@@ -293,16 +317,35 @@ function makeDocument(
       payload: { customerId: field(values, 'customer'), items, effectiveDate },
       summary:
         field(values, 'customerLabel') +
-        ' · ' +
+        '\n' +
         ids
           .map(
             (id) =>
               field(values, 'sku-' + id + 'Label') +
               ' × ' +
               field(values, 'packs-' + id) +
-              ' пач.',
+              ' пач.' +
+              (field(values, 'grams-' + id)
+                ? ' = ' +
+                  mass(
+                    BigInt(field(values, 'grams-' + id)) *
+                      BigInt(field(values, 'packs-' + id)),
+                  )
+                : ''),
           )
-          .join('; '),
+          .join('\n') +
+        (ids.every((id) => field(values, 'grams-' + id))
+          ? '\nИтого ' +
+            mass(
+              ids.reduce<bigint>(
+                (sum, id) =>
+                  sum +
+                  BigInt(field(values, 'grams-' + id)) *
+                    BigInt(field(values, 'packs-' + id)),
+                0n,
+              ),
+            )
+          : ''),
     };
   }
   if (kind === 'WRITE_OFF') {
@@ -311,12 +354,13 @@ function makeDocument(
     return {
       kind,
       payload: {
+        isDefect: values.has('isDefect') ? true : undefined,
         batchId: field(values, 'batch'),
         weight: quantity,
         reason,
         effectiveDate,
       },
-      summary: `${field(values, 'batchLabel')} · ${kg(quantity)}. Причина: ${reason}`,
+      summary: `${values.has('isDefect') ? 'Брак сушёной продукции · ' : ''}${field(values, 'batchLabel')} · ${kg(quantity)}. Причина: ${reason}`,
     };
   }
   const batchNumber = field(values, 'batchNumber').trim() || undefined;
@@ -354,11 +398,19 @@ function makeDocument(
   };
 }
 
-function ExpenseFields({ only }: { only?: Batch['kind'] }) {
+function ExpenseFields({
+  only,
+  correction,
+}: {
+  only?: Batch['kind'];
+  correction?: boolean;
+}) {
   const fields = useContext(DraftInput);
   const saved = new URLSearchParams(fields).get('batchKind');
+  const [params] = useSearchParams();
+  const preset = params.get('defect') === '1' && !correction;
   const [kind, setKind] = useState(
-    only ?? (saved === 'PRODUCT' ? 'PRODUCT' : 'RAW'),
+    only ?? (saved === 'PRODUCT' || (!saved && preset) ? 'PRODUCT' : 'RAW'),
   );
   return (
     <>
@@ -379,12 +431,24 @@ function ExpenseFields({ only }: { only?: Batch['kind'] }) {
       )}
       <DraftInput.Provider value={kind === saved ? fields : []}>
         {kind === 'RAW' ? (
-          <RawSelection />
+          <RawSelection correction={correction} />
         ) : (
           <BatchChoice kind="PRODUCT" label="Сушёная продукция" name="batch" />
         )}
       </DraftInput.Provider>
       <Weight />
+      {kind === 'PRODUCT' && !correction && (
+        <label className="check">
+          <input
+            type="checkbox"
+            name="isDefect"
+            defaultChecked={
+              saved ? new URLSearchParams(fields).has('isDefect') : preset
+            }
+          />
+          Брак сушёной продукции
+        </label>
+      )}
       <Reason />
     </>
   );
@@ -400,17 +464,18 @@ export function ExpenseForm({
     <PostingForm
       mode={kind === 'SHIPMENT' ? 'shipments' : 'write-offs'}
       title={kind === 'SHIPMENT' ? 'Новая отгрузка' : 'Новое списание'}
-      note="Дата проведения — текущий день по Минску."
+      note={
+        kind === 'SHIPMENT'
+          ? 'Отгрузка списывает вес из раздела «Высушено». Уже оприходованные пачки здесь отгружать нельзя. Дата проведения — текущий день по Минску.'
+          : 'Дата проведения — текущий день по Минску.'
+      }
       prepare={async (values) => {
+        if (kind === 'SHIPMENT') return checkShipment(values);
         const document = makeDocument(kind, values);
         return { body: document.payload, summary: document.summary };
       }}
     >
-      {kind === 'WRITE_OFF' ? (
-        <ExpenseFields only={only} />
-      ) : (
-        <ShipmentFields />
-      )}
+      {kind === 'WRITE_OFF' ? <ExpenseFields only={only} /> : <ProductLines />}
     </PostingForm>
   );
 }
@@ -426,11 +491,13 @@ function KindFields() {
           value={kind}
           onChange={(event) => setKind(event.target.value as Kind)}
         >
-          {Object.entries(labels).map(([name, label]) => (
-            <option value={name} key={name}>
-              {label}
-            </option>
-          ))}
+          {Object.entries(labels)
+            .filter(([value]) => value !== 'PRODUCTION')
+            .map(([name, label]) => (
+              <option value={name} key={name}>
+                {label}
+              </option>
+            ))}
         </select>
       </label>
       {kind && (
@@ -473,6 +540,16 @@ export function BackdateForm() {
 
 type Line = { batchId: string; weight: string };
 type Original = {
+  raw?: { id: string; name: string };
+  delivered?: boolean;
+  shipmentLines?: {
+    product: string;
+    name: string;
+    quantity: string;
+    grams: number;
+    version: string;
+    changed: boolean;
+  }[];
   legacy?: boolean;
   legacySummary?: string;
   number: string;
@@ -501,7 +578,13 @@ type Original = {
     | { kind: 'WRITE_OFF'; payload: Line & { reason: string } }
   );
 };
-function initialFields({ document, labels, batchKind }: Original) {
+function initialFields({
+  raw,
+  document,
+  labels,
+  batchKind,
+  shipmentLines,
+}: Original) {
   const values = new FormData();
   function select(name: string, id: string) {
     values.set(name, id);
@@ -509,6 +592,10 @@ function initialFields({ document, labels, batchKind }: Original) {
   }
   function amount(name: string, value: string) {
     values.set(name, value.replace('.', ','));
+  }
+  if (raw) {
+    values.set('material', raw.id);
+    values.set('materialLabel', raw.name);
   }
   if (document.payload.batchNumber)
     values.set('batchNumber', document.payload.batchNumber);
@@ -532,6 +619,14 @@ function initialFields({ document, labels, batchKind }: Original) {
       document.payload.items.forEach((item, index) => {
         values.append('shipmentRow', String(index));
         select('sku-' + index, item.skuId);
+        const line = shipmentLines?.[index];
+        if (line) {
+          values.set('product-' + index, line.product);
+          values.set('product-' + index + 'Label', line.name);
+          values.set('quantity-' + index, line.quantity);
+          values.set('grams-' + index, String(line.grams));
+          values.set('version-' + index, line.version);
+        }
         values.set('packs-' + index, String(item.packs));
       });
       break;
@@ -556,6 +651,35 @@ export function CorrectionForm() {
     <Navigate replace to="/admin/corrections" />
   );
 }
+function DocumentSnapshot({ id }: { id: string }) {
+  const [text, setText] = useState('Загрузка документа…');
+  useEffect(() => {
+    let active = true;
+    void api<Original>(
+      '/admin/operations/' + encodeURIComponent(id) + '/history',
+    )
+      .then((source) => {
+        if (active)
+          setText(
+            source.legacy
+              ? (source.legacySummary ?? 'Нет данных')
+              : makeDocument(
+                  source.document.kind,
+                  initialFields(source),
+                  source.document.payload.effectiveDate,
+                  true,
+                ).summary,
+          );
+      })
+      .catch((e) => {
+        if (active) setText(message(e));
+      });
+    return () => {
+      active = false;
+    };
+  }, [id]);
+  return <p className="document-comparison">{text}</p>;
+}
 function EditOriginal({ id, cancel }: { id: string; cancel: boolean }) {
   const intent = useCorrectionIntent();
   const [recovering] = useState(Boolean(intent?.uncertain));
@@ -574,7 +698,7 @@ function EditOriginal({ id, cancel }: { id: string; cancel: boolean }) {
       active = false;
     };
   }, [id]);
-  const title = cancel ? 'Отменить операцию' : 'Корректировка операции';
+  const title = cancel ? 'Отменить документ' : 'Корректировка операции';
   const confirmLabel = cancel ? 'Подтвердить отмену' : 'Сохранить изменения';
   if (!source) {
     if (recovering)
@@ -598,6 +722,15 @@ function EditOriginal({ id, cancel }: { id: string; cancel: boolean }) {
       <p role="status">Загружаем документ…</p>
     );
   }
+  if (source.delivered)
+    return (
+      <p>
+        Сначала снимите подтверждение доставки с указанием причины.{' '}
+        <Link to={'/shipments?search=' + encodeURIComponent(source.number)}>
+          Открыть журнал отгрузок
+        </Link>
+      </p>
+    );
   if (source.legacy && !cancel)
     return (
       <p>
@@ -623,6 +756,16 @@ function EditOriginal({ id, cancel }: { id: string; cancel: boolean }) {
       }
       prepare={async (values) => {
         const reason = requiredReason(values, 'correctionReason');
+        if (!cancel && kind === 'PRODUCTION' && !field(values, 'product'))
+          throw Error('Проверьте партию и соответствие сушёной продукции.');
+        if (
+          !cancel &&
+          kind === 'SHIPMENT' &&
+          values
+            .getAll('shipmentRow')
+            .some((key) => !field(values, 'version-' + key))
+        )
+          throw Error('Выберите действующие товары заново.');
         const date = field(values, 'date');
         const replacement = cancel
           ? undefined
@@ -644,7 +787,7 @@ function EditOriginal({ id, cancel }: { id: string; cancel: boolean }) {
             '→ Стало: ' +
               displayDate(date) +
               ' · ' +
-              (replacement?.summary ?? 'Операция отменена'),
+              (replacement?.summary ?? 'Документ отменён'),
             'Причина: ' + reason,
             '',
             'Остатки после подтверждения',
@@ -676,7 +819,20 @@ function EditOriginal({ id, cancel }: { id: string; cancel: boolean }) {
               String(value),
             ])}
           >
-            <DocumentFields kind={kind} />
+            {kind === 'SHIPMENT' ? (
+              <ProductLines correction />
+            ) : kind === 'PRODUCTION' ? (
+              <>
+                <RawSelection production correction />
+                <Weight label="Расход сырья, кг" />
+                <Weight label="Вес выпуска, кг" name="output" />
+                <BatchNumber manual />
+              </>
+            ) : kind === 'WRITE_OFF' ? (
+              <ExpenseFields correction />
+            ) : (
+              <DocumentFields kind={kind} />
+            )}
           </DraftInput.Provider>
         </>
       )}
@@ -775,29 +931,215 @@ export function DocumentHistory({
       />
       {params.has('batchId') && (
         <p>
-          Выбрана партия. <Link to={`/${kind}`}>Показать все партии</Link>
+          Выбран складской запас.{' '}
+          <Link to={`/${kind}`}>Показать все документы</Link>
         </p>
       )}
       <Period />
-      <DocumentRows admin={admin} key={path} path={path} kind={kind} />
+      {kind === 'shipments' ? (
+        <ShipmentRows admin={admin} path={path} key={path} />
+      ) : (
+        <WriteOffRows admin={admin} key={path} path={path} />
+      )}
     </>
   );
 }
-function DocumentRows({
+const deliveryLabels = { SHIPPED: 'Отгружено', DELIVERED: 'Доставлено' };
+const shipmentWeight = (row: Shipment) =>
+  mass(row.items.reduce((n, item) => n + weightInGrams(item.weight), 0n));
+function ShipmentRows({ admin, path }: { admin: boolean; path: string }) {
+  const [params, setParams] = useSearchParams();
+  const list = useList<Shipment>(path);
+  const [selected, select] = useState('');
+  const row = list.result?.items.find((r) => r.operationId === selected);
+  if (row)
+    return (
+      <>
+        <button type="button" className="secondary" onClick={() => select('')}>
+          К отгрузкам
+        </button>
+        <section className="panel shipment-detail">
+          <h2>
+            {row.number} · {deliveryLabels[row.status]}
+          </h2>
+          <p>
+            {displayDate(row.effectiveDate)} · {row.actor} ·{' '}
+            {row.customerSnapshot}
+          </p>
+          <ul className="table-lines">
+            {row.items.map((item) => (
+              <li key={item.id}>
+                <Link to={'/product-batches/' + item.batchId}>
+                  {item.productSnapshot ?? item.batchSnapshot}
+                </Link>
+                {item.skuName && (
+                  <>
+                    {' '}
+                    · {item.skuName} · арт. {item.article} · {item.packGrams} г
+                    × {item.packs} пач.
+                  </>
+                )}{' '}
+                · <strong>{kg(item.weight)}</strong>
+              </li>
+            ))}
+          </ul>
+          <h3>Итого {shipmentWeight(row)}</h3>
+          <h3>История доставки</h3>
+          <p>
+            Отгружено · {stampTime(row.createdAt)} · {row.actor}
+          </p>
+          {row.delivery.map((e) => (
+            <p key={e.id}>
+              {actionLabels[e.action]} · {stampTime(e.at)} · {e.actor}
+              {e.reason && ' · ' + e.reason}
+            </p>
+          ))}
+          {row.reversedBy ? (
+            <p>Сторнировано: {row.reversedBy.number}</p>
+          ) : (
+            <>
+              <Delivery row={row} admin={admin} reload={list.reload} />
+              {admin && row.status === 'SHIPPED' && (
+                <CorrectionActions id={row.operationId} />
+              )}
+            </>
+          )}
+        </section>
+      </>
+    );
+  return (
+    <>
+      <label className="delivery-filter">
+        Статус доставки
+        <select
+          value={params.get('status') ?? ''}
+          onChange={(e) => {
+            const next = new URLSearchParams(params);
+            if (e.target.value) next.set('status', e.target.value);
+            else next.delete('status');
+            setParams(next);
+          }}
+        >
+          <option value="">Все статусы</option>
+          <option value="SHIPPED">Отгружено</option>
+          <option value="DELIVERED">Доставлено</option>
+        </select>
+      </label>
+      <ListControls list={list} />
+      <DataTable
+        label="История отгрузок"
+        rows={list.result?.items ?? []}
+        identify={(row) => row.operationId}
+        columns={[
+          {
+            label: 'Документ',
+            cell: (r) => (
+              <>
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => select(r.operationId)}
+                >
+                  {r.number}
+                </button>
+                {r.reversedBy && (
+                  <small className="cell-note">
+                    Сторнировано: {r.reversedBy.number}
+                  </small>
+                )}
+              </>
+            ),
+          },
+          { label: 'Дата', cell: (r) => displayDate(r.effectiveDate) },
+          { label: 'Покупатель', cell: (r) => r.customerSnapshot },
+          { label: 'Вес', cell: (r) => <strong>{shipmentWeight(r)}</strong> },
+          { label: 'Позиций', cell: (r) => r.items.length },
+          {
+            label: 'Статус',
+            cell: (r) => (
+              <span
+                className={
+                  'status-chip ' + (r.status === 'DELIVERED' ? 'delivered' : '')
+                }
+              >
+                {deliveryLabels[r.status]}
+              </span>
+            ),
+          },
+          { label: 'Сотрудник', cell: (r) => r.actor },
+        ]}
+      />
+    </>
+  );
+}
+const stampTime = (value: string) =>
+  new Date(value).toLocaleString('ru-BY', { timeZone: 'Europe/Minsk' });
+function Delivery({
+  row,
   admin,
-  path,
-  kind,
+  reload,
 }: {
+  row: Shipment;
   admin: boolean;
-  path: string;
-  kind: 'shipments' | 'write-offs';
+  reload: () => void;
 }) {
-  const list = useList<Shipment | WriteOff>(path);
+  const access = useContext(DraftAccess);
+  const [confirm, setConfirm] = useState(false);
+  const delivered = row.status === 'DELIVERED';
+  if (delivered && !admin) return null;
+  if (!access?.online)
+    return <p>Изменить статус можно после подключения к серверу.</p>;
+  const label = delivered
+    ? 'Снять подтверждение доставки'
+    : 'Подтвердить доставку';
+  if (!confirm)
+    return (
+      <button type="button" onClick={() => setConfirm(true)}>
+        {label}
+      </button>
+    );
+  return (
+    <ActionForm
+      label={label}
+      extraAction={
+        <button
+          className="secondary"
+          type="button"
+          onClick={() => setConfirm(false)}
+        >
+          Отмена
+        </button>
+      }
+      action={async (values) => {
+        await api(
+          '/shipments/' + row.operationId + '/delivery',
+          'POST',
+          {
+            status: delivered ? 'SHIPPED' : 'DELIVERED',
+            revision: row.delivery.length,
+            ...(delivered ? { reason: requiredReason(values, 'reason') } : {}),
+          },
+          undefined,
+          access.userId,
+        );
+        setConfirm(false);
+        reload();
+      }}
+    >
+      <p>
+        {label} по документу {row.number}? Остатки не изменятся.
+      </p>
+      {delivered && <Reason label="Причина снятия подтверждения" />}
+    </ActionForm>
+  );
+}
+function WriteOffRows({ admin, path }: { admin: boolean; path: string }) {
+  const list = useList<WriteOff>(path);
   return (
     <>
       <ListControls list={list} />
       <DataTable
-        label={kind === 'shipments' ? 'История отгрузок' : 'История списаний'}
+        label="История списаний"
         rows={list.result?.items ?? []}
         identify={(row) => row.operationId}
         columns={[
@@ -806,7 +1148,10 @@ function DocumentRows({
             cell: (row) => (
               <>
                 <strong>{row.number}</strong>
-                {admin && !row.reversedBy && (
+                {row.isDefect && (
+                  <small className="cell-note">Брак сушёной продукции</small>
+                )}
+                {admin && !row.isDefect && !row.reversedBy && (
                   <CorrectionActions id={row.operationId} />
                 )}
                 {row.reversedBy && (
@@ -820,34 +1165,16 @@ function DocumentRows({
           { label: 'Дата', cell: (row) => displayDate(row.effectiveDate) },
           { label: 'Сотрудник', cell: (row) => row.actor },
           {
-            label: kind === 'shipments' ? 'Получатель' : 'Причина',
-            cell: (row) => ('items' in row ? row.customerSnapshot : row.reason),
+            label: 'Причина',
+            cell: (row) => row.reason,
           },
           {
-            label: kind === 'shipments' ? 'Товары' : 'Запас',
-            cell: (row) =>
-              'items' in row ? (
-                <ul className="table-lines">
-                  {row.items.map((item) => (
-                    <li key={item.id}>
-                      <Link to={`/product-batches/${item.batchId}`}>
-                        {item.batchSnapshot}
-                      </Link>{' '}
-                      {item.article && (
-                        <>
-                          {item.article} · {item.skuName} · {item.packs} ×{' '}
-                          {item.packGrams} г
-                        </>
-                      )}{' '}
-                      · {kg(item.weight)}
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <>
-                  {row.batchSnapshot} · {kg(row.weight)}
-                </>
-              ),
+            label: 'Запас',
+            cell: (row) => (
+              <>
+                {row.batchSnapshot} · {kg(row.weight)}
+              </>
+            ),
           },
         ]}
       />
@@ -856,7 +1183,10 @@ function DocumentRows({
 }
 export function Corrections() {
   const [params] = useSearchParams();
-  const path = usePath('/admin/operations');
+  const [history, setHistory] = useState(false);
+  const path =
+    usePath('/admin/operations') +
+    (history || params.has('operationId') ? '' : '&activeOnly=true');
   const list = useList<Correction>(path);
   return (
     <>
@@ -874,6 +1204,25 @@ export function Corrections() {
         <Link to="/admin/corrections">Все операции</Link>
       )}
       <Period />
+      {!params.has('operationId') && (
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={history}
+            onChange={(e) => setHistory(e.target.checked)}
+          />
+          Показать отменённые документы и историю изменений
+        </label>
+      )}
+      {params.has('operationId') &&
+        list.result?.items
+          .filter(
+            (row) =>
+              !row.correction && !row.drying && !row.packing && !row.isDefect,
+          )
+          .map((row) => (
+            <DocumentSnapshot key={row.operationId} id={row.operationId} />
+          ))}
       <ListControls list={list} />
       <DataTable
         label="Операции и корректировки"
@@ -884,7 +1233,8 @@ export function Corrections() {
             label: 'Документ',
             cell: (row) => (
               <>
-                <strong>{row.number}</strong> · {operationLabel(row.kind)}
+                <Link to={'?operationId=' + row.operationId}>{row.number}</Link>{' '}
+                · {operationLabel(row.kind)}
                 {row.reversedBy && (
                   <small className="cell-note">
                     Сторнировано: {row.reversedBy.number}
@@ -916,6 +1266,12 @@ export function Corrections() {
                     )}
                   </div>
                 </>
+              ) : row.packing ? (
+                <Link to="/packed-stock">Готовая продукция</Link>
+              ) : row.isDefect ? (
+                <Link to="/write-offs">Брак продукции</Link>
+              ) : row.drying ? (
+                <Link to="/production">В печи и история</Link>
               ) : row.reversedBy ? (
                 '—'
               ) : (
@@ -937,7 +1293,12 @@ type Event = {
 };
 export const actionLabels: Record<string, string> = {
   RECEIPT_POSTED: 'Приём проведён',
+  PACKING_POSTED: 'Фасовка проведена',
+  PACK_WRITE_OFF_POSTED: 'Брак пачек списан',
+  OVEN_LOAD_POSTED: 'Сырьё отправлено в печь',
   PRODUCTION_POSTED: 'Выпуск проведён',
+  DELIVERY_CONFIRMED: 'Доставка подтверждена',
+  DELIVERY_REVOKED: 'Подтверждение доставки снято',
   SHIPMENT_POSTED: 'Отгрузка проведена',
   WRITE_OFF_POSTED: 'Списание проведено',
   CORRECTION_POSTED: 'Сторно проведено',

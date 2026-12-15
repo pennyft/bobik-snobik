@@ -1,0 +1,261 @@
+import { useContext, useEffect, useState } from 'react';
+import { Link, useSearchParams } from 'react-router';
+import { kg, productionWeightError } from '@bobik/shared/weight';
+import { api, type Page } from '../lib/api';
+import { DraftAccess, readDraft, clearDraft, type Draft } from '../lib/drafts';
+import { DataTable, SectionHeading } from '../components/workspace';
+import { ListControls, useList } from './access/admin';
+import { field, message, RequiredField } from './access/forms';
+import {
+  BatchNumber,
+  DraftText,
+  PostingForm,
+  ProductionHistory,
+  weight,
+} from './inventory';
+
+type Load = {
+  id: string;
+  batchId: string;
+  number: string;
+  name: string;
+  weight: string;
+  actor: string;
+  createdAt: string;
+  productId: string | null;
+  productName: string | null;
+};
+const timestamp = (row: Load) =>
+  new Date(row.createdAt).toLocaleString('ru-RU', { timeZone: 'Europe/Minsk' });
+const finishPath = (id: string) =>
+  '/production/finish?ovenId=' + encodeURIComponent(id);
+
+export function Oven({ canPost, admin }: { canPost: boolean; admin: boolean }) {
+  const [params] = useSearchParams();
+  const batch = params.get('batchId');
+  const list = useList<Load>(
+    '/oven-loads?sort=desc' +
+      (batch ? '&batchId=' + encodeURIComponent(batch) : ''),
+  );
+  const current = list.result as (Page<Load> & { weight: string }) | undefined;
+  return (
+    <>
+      <SectionHeading
+        title="В печи"
+        action={
+          canPost && (
+            <Link className="button" to="/production/new">
+              Отправить в печь
+            </Link>
+          )
+        }
+      />
+      {current && (
+        <p role="status">
+          {list.search || batch ? 'По фильтру' : 'Всего в печи'}:{' '}
+          <strong>{kg(current.weight)}</strong> · Загрузок: {current.total}
+        </p>
+      )}
+      <ListControls list={list} />
+      <DataTable
+        label="Загрузки в печи"
+        rows={current?.items ?? []}
+        identify={(row) => row.id}
+        columns={[
+          {
+            label: 'Сырьё',
+            cell: (row) => (
+              <Link to={'/raw-batches/' + row.batchId}>
+                {row.name} · {row.number}
+              </Link>
+            ),
+          },
+          { label: 'Вес', cell: (row) => <strong>{kg(row.weight)}</strong> },
+          { label: 'Загружено', cell: timestamp },
+          { label: 'Сотрудник', cell: (row) => row.actor },
+          {
+            label: 'Сушка',
+            cell: (row) =>
+              !row.productId ? (
+                <span>Укажите соответствие в справочнике сырья</span>
+              ) : canPost ? (
+                <Link className="button secondary" to={finishPath(row.id)}>
+                  Завершить сушку
+                </Link>
+              ) : (
+                row.productName
+              ),
+          },
+        ]}
+      />
+      <ProductionHistory admin={admin} />
+    </>
+  );
+}
+
+async function activeLoad(id: string) {
+  const result = await api<Page<Load>>(
+    '/oven-loads?ovenId=' + encodeURIComponent(id),
+  );
+  const load = result.items[0];
+  if (!load)
+    throw Error(
+      'Загрузка уже закрыта или недоступна. Проверьте историю выпуска.',
+    );
+  if (!load.productId)
+    throw Error(
+      'Нет активного соответствия в справочнике сырья. Обратитесь к администратору.',
+    );
+  return load;
+}
+
+export function FinishDrying() {
+  const [params] = useSearchParams();
+  const selected = params.get('ovenId');
+  const { userId, online } = useContext(DraftAccess) ?? {};
+  const [savedDraft, setSavedDraft] = useState<Draft>();
+  const [load, setLoad] = useState<Load>();
+  const [error, setError] = useState('');
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    let active = true;
+    async function open() {
+      if (!userId) return;
+      const draft = await readDraft(userId, 'drying');
+      if (!active) return;
+      setSavedDraft(draft);
+      const saved = new URLSearchParams(draft?.fields).get('ovenId');
+      const id = selected || saved;
+      if (!id) throw Error('Выберите загрузку в списке «В печи».');
+      if (saved && saved !== id)
+        throw Error(
+          'Сохранён черновик другой загрузки. Сначала проверьте его.',
+        );
+      const snapshot = new URLSearchParams(draft?.fields).get('load');
+      if (snapshot && (!online || draft?.pending)) {
+        const stored = JSON.parse(snapshot) as Load;
+        if (
+          stored.id !== id ||
+          typeof stored.weight !== 'string' ||
+          typeof stored.name !== 'string' ||
+          typeof stored.productName !== 'string'
+        )
+          throw Error('Не удалось проверить сохранённую загрузку.');
+        if (active) setLoad(stored);
+        return;
+      }
+      const current = await activeLoad(id);
+      if (active) setLoad(current);
+    }
+    void open().catch((e) => {
+      if (active) setError(message(e));
+    });
+    return () => {
+      active = false;
+    };
+  }, [selected, userId, online, retry]);
+  if (!load || (error && !savedDraft?.pending))
+    return error ? (
+      <section className="panel">
+        <p role="alert">{error}</p>
+        <div className="toolbar">
+          <Link to="/production">К загрузкам</Link>
+          {selected && savedDraft && (
+            <Link to="/production/finish">Открыть черновик</Link>
+          )}
+          {savedDraft && !savedDraft.pending && (
+            <button
+              className="secondary"
+              onClick={async () => {
+                if (
+                  !window.confirm(
+                    'Удалить только черновик завершения сушки с этого устройства?',
+                  )
+                )
+                  return;
+                try {
+                  await clearDraft(savedDraft);
+                  setSavedDraft(undefined);
+                  setError('');
+                  setRetry(retry + 1);
+                } catch (e) {
+                  setError(message(e));
+                }
+              }}
+            >
+              Удалить черновик
+            </button>
+          )}
+          <button
+            className="secondary"
+            onClick={() => {
+              setError('');
+              setRetry(retry + 1);
+            }}
+          >
+            Повторить
+          </button>
+        </div>
+      </section>
+    ) : (
+      <p role="status">Проверяем загрузку…</p>
+    );
+  return (
+    <PostingForm
+      mode="drying"
+      title="Завершить сушку"
+      confirmLabel="Завершить сушку"
+      prepare={async (values) => {
+        const output = weight(values, 'output');
+        const batchNumber = field(values, 'batchNumber').trim();
+        if (!batchNumber) throw Error('Введите номер партии');
+        const current = await activeLoad(load.id);
+        if (load.productId !== current.productId)
+          throw Error('Соответствие изменилось. Откройте загрузку повторно.');
+        const validation = productionWeightError(current.weight, output);
+        if (validation) throw Error(validation);
+        return {
+          body: {
+            ovenId: current.id,
+            productTypeId: current.productId,
+            weight: output,
+            batchNumber,
+          },
+          summary:
+            current.name +
+            ' · партия ' +
+            current.number +
+            ' · ' +
+            timestamp(current) +
+            '\nИз печи: ' +
+            kg(current.weight) +
+            '\nВысушено: ' +
+            current.productName +
+            ' · ' +
+            kg(output) +
+            ' · партия ' +
+            batchNumber,
+        };
+      }}
+    >
+      <input type="hidden" name="ovenId" value={load.id} />
+      <input type="hidden" name="load" value={JSON.stringify(load)} />
+      <p>
+        <strong>
+          {load.name} · партия {load.number}
+        </strong>
+        <br />
+        {timestamp(load)} · {load.actor}
+      </p>
+      <p>
+        Загружено: <strong>{kg(load.weight)}</strong>
+        <br />
+        Сушёная продукция: <strong>{load.productName}</strong>
+      </p>
+      <RequiredField label="Вес выпуска, кг">
+        <DraftText name="output" />
+      </RequiredField>
+      <BatchNumber manual />
+    </PostingForm>
+  );
+}

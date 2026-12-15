@@ -144,6 +144,8 @@ export function registerDirectories(
             mutation: true,
             db,
           });
+          if (id)
+            await db.$queryRaw`SELECT id FROM skus WHERE id=${id}::uuid FOR UPDATE`;
           const before = id
             ? await db.sku.findUniqueOrThrow({ where: { id } })
             : null;
@@ -157,6 +159,20 @@ export function registerDirectories(
               409,
               'INACTIVE',
               'Выберите действующий вид продукции',
+            );
+          if (
+            before &&
+            (before.packGrams !== data.packGrams ||
+              before.productTypeId !== data.productTypeId) &&
+            (await db.stockBalance.findFirst({
+              where: { batch: { skuId: before.id }, packs: { gt: 0n } },
+              select: { batchId: true },
+            }))
+          )
+            throw new ApiError(
+              409,
+              'SKU_IN_STOCK',
+              'У товара есть готовые пачки. Для другого веса или вида продукции создайте новый товар.',
             );
           const row = id
             ? await db.sku.update({ where: { id }, data })

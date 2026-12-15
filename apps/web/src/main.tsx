@@ -1,3 +1,5 @@
+import { PackedStock, Packing, PackScrap } from './features/packing';
+import { Oven, FinishDrying } from './features/drying';
 import { lazy, StrictMode, Suspense, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
@@ -44,7 +46,6 @@ import {
   InventoryState,
   PendingInventory,
   PostStock,
-  ProductionHistory,
 } from './features/inventory';
 import {
   directories,
@@ -322,11 +323,18 @@ function App() {
     ...(canPost
       ? [
           ['/raw-batches/new', 'Приём сырья'],
-          ['/production/new', 'Выпуск продукции'],
+          ['/production/new', 'Отправить в печь'],
+          ['/production/finish', 'Завершить сушку'],
+          ['/packing/new', 'Фасовка'],
         ]
       : []),
     ...(canShip ? [['/shipments/new', 'Отгрузка']] : []),
-    ...(canPost || canShip ? [['/write-offs/new', 'Списание']] : []),
+    ...(canPost || canShip
+      ? [
+          ['/write-offs/new', 'Списание'],
+          ['/pack-write-offs/new', 'Брак пачек'],
+        ]
+      : []),
   ];
   return (
     <InventoryState
@@ -439,6 +447,24 @@ function App() {
               }
             />
             <Route
+              path="/packed-stock"
+              element={
+                canPost || canShip ? (
+                  <PackedStock canPack={canPost} canWriteBulk={canShip} />
+                ) : (
+                  denied
+                )
+              }
+            />
+            <Route
+              path="/packing/new"
+              element={canPost ? <Packing /> : denied}
+            />
+            <Route
+              path="/pack-write-offs/new"
+              element={canPost || canShip ? <PackScrap /> : denied}
+            />
+            <Route
               path="/product-batches"
               element={<Batches kind="PRODUCT" canPost={canPost} />}
             />
@@ -457,10 +483,16 @@ function App() {
               path="/production"
               element={
                 canReadProduction ? (
-                  <ProductionHistory admin={admin} canPost={canPost} />
+                  <Oven admin={admin} canPost={canPost} />
                 ) : (
                   denied
                 )
+              }
+            />
+            <Route
+              path="/production/finish"
+              element={
+                canPost ? <FinishDrying key={location.search} /> : denied
               }
             />
             <Route

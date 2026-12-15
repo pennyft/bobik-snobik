@@ -14,11 +14,16 @@ enum RoleCode {
 }
 
 enum BatchKind {
+  PACKED
+  OVEN
   RAW
   PRODUCT
 }
 
 enum OperationKind {
+  PACKING
+  PACK_WRITE_OFF
+  OVEN_LOAD
   RECEIPT
   PRODUCTION
   SHIPMENT
@@ -108,6 +113,8 @@ model ProductType {
 }
 
 model Sku {
+  stock         Batch?
+  packLines     PackLine[]
   id            String         @id @default(uuid()) @db.Uuid
   name          String
   article       String         @unique
@@ -160,6 +167,10 @@ model Customer {
 }
 
 model Batch {
+  skuId          String?            @unique @map("sku_id") @db.Uuid
+  sku            Sku?               @relation(fields: [skuId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  packedLines    PackLine[]         @relation("packed")
+  bulkLines      PackLine[]         @relation("bulk")
   id             String             @id @default(uuid()) @db.Uuid
   kind           BatchKind
   number         String
@@ -175,6 +186,8 @@ model Batch {
   shipmentItems  ShipmentItem[]
   writeOffs      WriteOff[]
   movements      StockMovement[]
+  loads          OvenLoad[]         @relation("source")
+  inOven         OvenLoad?          @relation("oven")
   balance        StockBalance?
 
   @@unique([materialTypeId, number])
@@ -185,12 +198,14 @@ model Batch {
 }
 
 model Operation {
+  packDocument  PackDocument?
   id            String               @id @default(uuid()) @db.Uuid
   kind          OperationKind
   actorId       String               @map("actor_id") @db.Uuid
   actor         User                 @relation(fields: [actorId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   effectiveDate DateTime             @map("effective_date") @db.Date
   createdAt     DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+  ovenLoad      OvenLoad?
   receipt       Receipt?
   production    ProductionRun?
   shipment      Shipment?
@@ -223,7 +238,24 @@ model Receipt {
   @@map("receipts")
 }
 
+model OvenLoad {
+  operationId      String         @id @map("operation_id") @db.Uuid
+  operation        Operation      @relation(fields: [operationId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  batchId          String         @map("batch_id") @db.Uuid
+  source           Batch          @relation("source", fields: [batchId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  ovenId           String         @unique @map("oven_id") @db.Uuid
+  oven             Batch          @relation("oven", fields: [ovenId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  materialSnapshot String         @map("material_snapshot")
+  weight           Decimal        @db.Decimal(15, 3)
+  production       ProductionRun?
+
+  @@index([batchId])
+  @@map("oven_loads")
+}
+
 model ProductionRun {
+  ovenId      String?            @unique @map("oven_id") @db.Uuid
+  load        OvenLoad?          @relation(fields: [ovenId], references: [ovenId], onDelete: Restrict, onUpdate: Restrict)
   operationId String             @id @map("operation_id") @db.Uuid
   operation   Operation          @relation(fields: [operationId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   number      String
@@ -305,6 +337,7 @@ model ShipmentItem {
 }
 
 model WriteOff {
+  isDefect      Boolean   @default(false) @map("is_defect")
   legacyBatchId String?   @map("legacy_batch_id") @db.Uuid
   number        String    @unique
   operationId   String    @id @map("operation_id") @db.Uuid
@@ -333,7 +366,43 @@ model Correction {
   @@map("corrections")
 }
 
+model PackDocument {
+  operationId String     @id @map("operation_id") @db.Uuid
+  operation   Operation  @relation(fields: [operationId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  number      String     @unique
+  reason      String?
+  items       PackLine[]
+
+  @@map("pack_documents")
+}
+
+model PackLine {
+  operationId     String       @map("operation_id") @db.Uuid
+  document        PackDocument @relation(fields: [operationId], references: [operationId], onDelete: Restrict, onUpdate: Restrict)
+  skuId           String       @map("sku_id") @db.Uuid
+  sku             Sku          @relation(fields: [skuId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  batchId         String       @map("batch_id") @db.Uuid
+  packed          Batch        @relation("packed", fields: [batchId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  productId       String       @map("product_id") @db.Uuid
+  bulk            Batch        @relation("bulk", fields: [productId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  productSnapshot String       @map("product_snapshot")
+  skuName         String       @map("sku_name")
+  article         String
+  brand           String?
+  packGrams       Int          @map("pack_grams")
+  goodPacks       Int          @map("good_packs")
+  badPacks        Int          @map("bad_packs")
+  wasteKg         Decimal      @map("waste_kg") @db.Decimal(15, 3)
+
+  @@id([operationId, skuId])
+  @@index([batchId])
+  @@index([productId])
+  @@index([skuId])
+  @@map("pack_lines")
+}
+
 model StockMovement {
+  deltaPacks    BigInt?   @map("delta_packs")
   legacyBatchId String?   @map("legacy_batch_id") @db.Uuid
   id            String    @id @default(uuid()) @db.Uuid
   operationId   String    @map("operation_id") @db.Uuid
@@ -350,6 +419,7 @@ model StockMovement {
 }
 
 model StockBalance {
+  packs     BigInt?
   batchId   String   @id @map("batch_id") @db.Uuid
   batch     Batch    @relation(fields: [batchId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   quantity  Decimal  @db.Decimal(15, 3)

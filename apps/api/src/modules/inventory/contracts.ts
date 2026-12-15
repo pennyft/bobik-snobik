@@ -10,6 +10,18 @@ export const receiptBody = z.strictObject({
   weight: weightSchema,
   effectiveDate: z.iso.date().optional(),
 });
+export const ovenBody = z.strictObject({
+  batchId: z.uuid(),
+  weight: weightSchema,
+});
+export const dryingBody = z.strictObject({
+  ovenId: z.uuid(),
+  productTypeId: z.uuid(),
+  weight: weightSchema,
+  batchNumber,
+});
+export type OvenBody = z.infer<typeof ovenBody>;
+export type DryingBody = z.infer<typeof dryingBody>;
 export const productionBody = z.strictObject({
   batchNumber,
   inputs: z.tuple([
@@ -23,13 +35,53 @@ export const productionBody = z.strictObject({
 export type ReceiptBody = z.infer<typeof receiptBody>;
 export type ProductionBody = z.infer<typeof productionBody>;
 export const reason = z.string().trim().min(1).max(500);
+const packCount = z.number().int().positive().max(2147483647);
+const version = z.string().regex(/^[a-f0-9]{64}$/);
+const packItem = z.strictObject({
+  skuId: z.uuid(),
+  productTypeId: z.uuid(),
+  version,
+  packs: packCount,
+  badPacks: z.number().int().min(0).max(2147483647).default(0),
+  wasteKg: z
+    .union([weightSchema, z.string().regex(/^0(?:\.0{1,3})?$/)])
+    .default('0'),
+});
+export const packingBody = z
+  .strictObject({
+    items: z
+      .array(packItem)
+      .min(1)
+      .max(100)
+      .refine(
+        (rows) =>
+          new Set(rows.map((r) => r.skuId.toLowerCase())).size === rows.length,
+        'Объедините строки одного товара',
+      ),
+    reason: reason.optional(),
+  })
+  .refine(
+    (body) =>
+      !!body.reason ||
+      body.items.every((r) => !r.badPacks && !/[1-9]/.test(r.wasteKg)),
+    'Укажите причину брака',
+  );
+export const packWriteOffBody = z.strictObject({
+  skuId: z.uuid(),
+  version,
+  packs: packCount,
+  reason,
+});
+export type PackingBody = z.infer<typeof packingBody>;
+export type PackWriteOffBody = z.infer<typeof packWriteOffBody>;
 export const shipmentBody = z.strictObject({
   customerId: z.uuid(),
   items: z
     .array(
       z.strictObject({
         skuId: z.uuid(),
-        packs: z.number().int().positive().max(2147483647),
+        version: version.optional(),
+        packs: packCount,
       }),
     )
     .min(1)
@@ -43,6 +95,7 @@ export const shipmentBody = z.strictObject({
   effectiveDate: z.iso.date().optional(),
 });
 export const writeOffBody = z.strictObject({
+  isDefect: z.literal(true).optional(),
   batchId: z.uuid(),
   weight: weightSchema,
   reason,
@@ -76,7 +129,12 @@ export const datesQuery = pagination
     (value) =>
       !value.dateFrom || !value.dateTo || value.dateFrom <= value.dateTo,
   );
+export const ovenQuery = pagination.extend({
+  ovenId: z.uuid().optional(),
+  batchId: z.uuid().optional(),
+});
 export const operationsQuery = datesQuery.safeExtend({
+  activeOnly: z.literal('true').optional(),
   operationId: z.uuid().optional(),
 });
 export const shipmentsQuery = pagination
@@ -85,6 +143,7 @@ export const shipmentsQuery = pagination
     dateTo: z.iso.date().optional(),
     batchId: z.uuid().optional(),
     customerId: z.uuid().optional(),
+    status: z.enum(['SHIPPED', 'DELIVERED']).optional(),
   })
   .refine(
     (value) =>
@@ -121,7 +180,12 @@ export const operationResponse = z.object({
   operationId: z.uuid(),
   number: z.string(),
   balances: z.array(
-    z.object({ batchId: z.uuid(), number: z.string(), quantity: z.string() }),
+    z.object({
+      batchId: z.uuid(),
+      number: z.string(),
+      quantity: z.string(),
+      packs: z.string().optional(),
+    }),
   ),
   originalOperationId: z.uuid().optional(),
   replacementOperationId: z.uuid().optional(),

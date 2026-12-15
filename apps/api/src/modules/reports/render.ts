@@ -11,14 +11,26 @@ import type { loadReport, loadCombinedReport } from './data.js';
 type Report = Awaited<ReturnType<typeof loadReport>>;
 type Combined = Awaited<ReturnType<typeof loadCombinedReport>>;
 
+import { kg } from '@bobik/shared/weight';
+const date = (v: string) => v.split('-').reverse().join('.');
+const show = (label: string, value: string) =>
+  value === '—'
+    ? value
+    : label.endsWith(', кг')
+      ? kg(value).slice(0, -3).replaceAll('\u202f', ' ')
+      : label === 'Дата' && /^\d{4}-/.test(value)
+        ? date(value)
+        : value;
+const numberFormat = (value: number) =>
+  Number.isInteger(value) ? '#,##0' : '#,##0.0##';
 function summary(report: Report) {
   const period = report.dateFrom
-    ? `${report.dateFrom} — ${report.dateTo}`
-    : `По ${report.dateTo}`;
+    ? `${date(report.dateFrom)} — ${date(report.dateTo)}`
+    : `По ${date(report.dateTo)}`;
   const totals = report.metrics
-    ?.map((metric) => `${metric.name} ${metric.weight} кг`)
+    ?.map((metric) => `${metric.name} ${kg(metric.weight)}`)
     .join(' | ');
-  return `${period} | Строк: ${report.total}${totals ? ` | ${totals}` : report.weight === undefined ? '' : ` | Вес: ${report.weight} кг`}`;
+  return `${period} | Строк: ${report.total}${totals ? ` | ${totals}` : report.weight === undefined ? '' : ` | Вес: ${kg(report.weight)}`}`;
 }
 
 const groupRows = (report: Report) => [
@@ -39,17 +51,21 @@ async function excel(reports: Report[], combined?: Combined) {
     ];
     sheet.addRows([
       ['Сводный отчёт'],
-      [`${combined.dateFrom} — ${combined.dateTo}`],
+      [`${date(combined.dateFrom)} — ${date(combined.dateTo)}`],
       ['Раздел', 'Показатель', 'Вес, кг', 'Строк в разделе'],
       ...combined.sections.flatMap((section) =>
         (section.metrics ?? []).map((metric, index) => [
           section.title,
           metric.name,
-          metric.weight,
+          Number(metric.weight),
           index === 0 ? section.total : undefined,
         ]),
       ),
     ]);
+    sheet.getColumn(3).eachCell((cell) => {
+      if (typeof cell.value === 'number')
+        cell.numFmt = numberFormat(cell.value);
+    });
     sheet.getRow(3).font = { bold: true };
   }
   for (const report of reports) {
@@ -61,32 +77,95 @@ async function excel(reports: Report[], combined?: Combined) {
       sheet.getColumn(index + 1).width = column === 'Детали' ? 55 : 24;
     });
     // ExcelJS emits formulas only for formula objects. Free text stays typed as text.
-    const weightIndex = report.columns.indexOf('Вес, кг');
-    if (weightIndex >= 0) sheet.getColumn(weightIndex + 1).numFmt = '#,##0.000';
-    sheet.addRows(
-      report.rows.map((row) =>
-        row.cells.map((value, index) =>
-          index === weightIndex && /^-?\d{1,12}\.\d{3}$/.test(value)
-            ? Number(value)
-            : value,
-        ),
-      ),
-    );
+    const subtotal = report.columns.indexOf('Документ, кг');
+    let tinted = false;
+    for (const item of report.rows) {
+      const row = sheet.addRow(
+        item.cells.map((value, index) => {
+          const label = report.columns[index]!;
+          if (value === '—') return null;
+          if (label === 'Дата' && /^\d{4}-/.test(value)) return new Date(value);
+          if (
+            label.endsWith(', кг') ||
+            label === 'Пачек' ||
+            label === 'Фасовка, г'
+          )
+            return Number(value);
+          return value;
+        }),
+      );
+      if (subtotal >= 0 && item.cells[subtotal] !== '—') tinted = !tinted;
+      row.eachCell((cell, col) => {
+        if (typeof cell.value === 'number')
+          cell.numFmt = numberFormat(cell.value);
+        if (cell.value instanceof Date) cell.numFmt = 'dd.mm.yyyy';
+        if (typeof cell.value === 'string')
+          cell.alignment = { wrapText: true, vertical: 'top' };
+        if (tinted)
+          cell.fill = {
+            type: 'pattern',
+            pattern: 'solid',
+            fgColor: { argb: 'FFF7F6F2' },
+          };
+        if (col === subtotal + 1) cell.font = { bold: true };
+      });
+    }
+    for (const n of [1, 2]) {
+      sheet.mergeCells(n, 1, n, report.columns.length);
+      sheet.getCell(n, 1).alignment = { wrapText: true, vertical: 'middle' };
+      sheet.getRow(n).height = n === 1 ? 23 : 34;
+    }
+    sheet.autoFilter = {
+      from: { row: 3, column: 1 },
+      to: {
+        row: Math.max(3, report.rows.length + 3),
+        column: report.columns.length,
+      },
+    };
     if (!report.total) sheet.addRow(['Нет записей по выбранным условиям']);
+    const totals = groupRows(report).map(([name, value], index) => [
+      name,
+      index ? Number(value) : value,
+    ]);
     if (report.groups.length && combined) {
       sheet.addRow([]);
       sheet.addRow(['Итоги по получателям']).font = { bold: true };
-      sheet.addRows(groupRows(report));
+      sheet.addRows(totals).forEach((row) => {
+        const cell = row.getCell(2);
+        if (typeof cell.value === 'number')
+          cell.numFmt = numberFormat(cell.value);
+        row.getCell(1).alignment = { wrapText: true };
+      });
     } else if (report.groups.length) {
       const groups = workbook.addWorksheet('По получателям');
       groups.columns = [{ width: 46 }, { width: 18 }];
-      groups.addRows(groupRows(report));
+      groups.addRows(totals).forEach((row) => {
+        const cell = row.getCell(2);
+        if (typeof cell.value === 'number')
+          cell.numFmt = numberFormat(cell.value);
+        row.getCell(1).alignment = { wrapText: true };
+      });
       groups.getRow(1).font = { bold: true };
     }
   }
   return Buffer.from(await workbook.xlsx.writeBuffer());
 }
 
+function pdfRows(report: Report) {
+  const subtotal = report.columns.indexOf('Документ, кг');
+  let tinted = false;
+  return report.rows.map((row) => {
+    if (subtotal >= 0 && row.cells[subtotal] !== '—') tinted = !tinted;
+    return row.cells.map((v, i) => ({
+      text: show(report.columns[i]!, v).replace(/(\S{12})(?=\S)/gu, '$1\u200b'),
+      bold: i === subtotal,
+      fillColor: tinted ? '#F7F6F2' : '#FFFFFF',
+      alignment: report.columns[i]!.endsWith(', кг')
+        ? ('right' as const)
+        : ('left' as const),
+    }));
+  });
+}
 async function pdf(reports: Report[], combined?: Combined) {
   const require = createRequire(import.meta.url);
   const fonts = require('pdfmake/build/vfs_fonts.js') as Record<string, string>;
@@ -98,7 +177,11 @@ async function pdf(reports: Report[], combined?: Combined) {
     },
   });
   const document = printer.createPdfKitDocument({
+    pageSize: reports.some((r) => r.columns.includes('Документ, кг'))
+      ? 'A3'
+      : 'A4',
     pageOrientation: 'landscape',
+    pageMargins: [28, 30, 28, 36],
     defaultStyle: { font: 'Roboto', fontSize: 8 },
     footer: (page, count) => ({
       text: `${page} / ${count}`,
@@ -121,21 +204,27 @@ async function pdf(reports: Report[], combined?: Combined) {
           fontSize: 18,
           ...(index ? { pageBreak: 'before' as const } : {}),
         },
-        { text: summary(report), margin: [0, 6, 0, 12] },
+        {
+          text: summary(report).replaceAll('\u202f', ' '),
+          margin: [0, 6, 0, 12],
+        },
         ...(!report.total
           ? ['Нет записей по выбранным условиям']
           : [
               {
                 table: {
                   headerRows: 1,
-                  widths: report.columns.map(() => '*'),
+                  dontBreakRows: report.columns.includes('Документ, кг'),
+                  widths: report.columns.includes('Документ, кг')
+                    ? [58, 68, 108, 95, '*', 76, 57, 47, 62, 74, 70, 95]
+                    : report.columns.map(() => '*'),
                   body: [
                     report.columns.map((text) => ({
                       text,
                       bold: true,
                       fillColor: '#F7F6F2',
                     })),
-                    ...report.rows.map((row) => row.cells),
+                    ...pdfRows(report),
                   ],
                 },
                 layout: 'lightHorizontalLines',
@@ -151,7 +240,11 @@ async function pdf(reports: Report[], combined?: Combined) {
               {
                 table: {
                   headerRows: 1,
-                  body: groupRows(report),
+                  widths: ['*', 100],
+                  body: groupRows(report).map(([name, v], i) => [
+                    name!,
+                    i ? show('Вес, кг', v!) : v!,
+                  ]),
                 },
               },
             ]

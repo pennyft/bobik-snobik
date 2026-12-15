@@ -55,30 +55,63 @@ export async function listShipments(
 ) {
   const where: Prisma.ShipmentWhereInput = {
     customerId: filter.customerId,
-    operation: { effectiveDate: range(filter) },
+    status: filter.status,
+    operation: { effectiveDate: range(filter), reversedBy: null },
     items: filter.batchId ? { some: { batchId: filter.batchId } } : undefined,
     OR: filter.search
       ? [
           { number: numberFilter(filter.search) },
           { customerSnapshot: numberFilter(filter.search) },
+          {
+            items: {
+              some: {
+                OR: [
+                  { article: numberFilter(filter.search) },
+                  { skuName: numberFilter(filter.search) },
+                  { productSnapshot: numberFilter(filter.search) },
+                ],
+              },
+            },
+          },
         ]
       : undefined,
   };
-  const [rows, total] = await db.$transaction(
-    [
-      db.shipment.findMany({
-        where,
-        ...scope(filter),
-        include: { operation, items: { orderBy: { batchSnapshot: 'asc' } } },
-      }),
-      db.shipment.count({ where }),
-    ],
-    snapshot,
-  );
+  const [rows, total, events] = await db.$transaction(async (tx) => {
+    const rows = await tx.shipment.findMany({
+      where,
+      ...scope(filter),
+      include: { operation, items: { orderBy: { batchSnapshot: 'asc' } } },
+    });
+    const events = await tx.auditLog.findMany({
+      where: {
+        entityType: 'delivery',
+        entityId: { in: rows.map((r) => r.operationId) },
+      },
+      select: {
+        id: true,
+        entityId: true,
+        action: true,
+        createdAt: true,
+        actor: { select: { displayName: true } },
+        safeDetails: true,
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    });
+    return [rows, await tx.shipment.count({ where }), events] as const;
+  }, snapshot);
   return result(
     rows.map(({ operation: op, items, ...row }) => ({
       ...row,
       ...stamp(op),
+      delivery: events
+        .filter((e) => e.entityId === row.operationId)
+        .map((e) => ({
+          id: e.id,
+          at: e.createdAt,
+          actor: e.actor?.displayName,
+          action: e.action,
+          reason: (e.safeDetails as { reason?: string })?.reason,
+        })),
       items: items.map((item) => ({ ...item, weight: item.weight.toFixed(3) })),
     })),
     total,
@@ -94,11 +127,14 @@ export async function listWriteOffs(
   const where: Prisma.WriteOffWhereInput = {
     batch: { kind },
     batchId: filter.batchId,
-    operation: { effectiveDate: range(filter) },
+    operation: { effectiveDate: range(filter), reversedBy: null },
     OR: filter.search
       ? [
           { number: numberFilter(filter.search) },
           { batchSnapshot: numberFilter(filter.search) },
+          { reason: numberFilter(filter.search) },
+          { batch: { materialType: { name: numberFilter(filter.search) } } },
+          { batch: { productType: { name: numberFilter(filter.search) } } },
         ]
       : undefined,
   };
@@ -126,10 +162,12 @@ export async function listWriteOffs(
 }
 
 const numbers = {
+  packDocument: { select: { number: true, reason: true } },
   receipt: { select: { batchSnapshot: true } },
-  production: { select: { number: true } },
+  ovenLoad: { select: { source: { select: { number: true } } } },
+  production: { select: { number: true, ovenId: true } },
   shipment: { select: { number: true } },
-  writeOff: { select: { number: true, reason: true } },
+  writeOff: { select: { number: true, reason: true, isDefect: true } },
   correction: {
     select: {
       number: true,
@@ -144,6 +182,8 @@ export function documentNumber(
   op: Prisma.OperationGetPayload<{ select: typeof numbers }>,
 ) {
   return (
+    op.packDocument?.number ??
+    op.ovenLoad?.source.number ??
     op.receipt?.batchSnapshot ??
     op.production?.number ??
     op.shipment?.number ??
@@ -160,15 +200,39 @@ export async function listOperations(
   const needle = numberFilter(filter.search);
   const where: Prisma.OperationWhereInput = {
     id: filter.operationId,
+    ...(filter.activeOnly
+      ? { reversedBy: null, kind: { not: 'CORRECTION' as const } }
+      : {}),
     effectiveDate: range(filter),
     movements: filter.batchId
       ? { some: { batchId: filter.batchId } }
       : { some: {} },
     OR: needle
       ? [
+          { ovenLoad: { source: { number: needle } } },
+          { ovenLoad: { materialSnapshot: needle } },
           { receipt: { batchSnapshot: needle } },
+          { receipt: { supplierSnapshot: needle } },
+          { receipt: { materialSnapshot: needle } },
+          { shipment: { customerSnapshot: needle } },
+          {
+            shipment: {
+              items: {
+                some: {
+                  OR: [
+                    { article: needle },
+                    { skuName: needle },
+                    { productSnapshot: needle },
+                  ],
+                },
+              },
+            },
+          },
+          { production: { outputs: { some: { productSnapshot: needle } } } },
+          { writeOff: { batchSnapshot: needle } },
           { production: { number: needle } },
           { shipment: { number: needle } },
+          { packDocument: { number: needle } },
           { writeOff: { number: needle } },
           { correction: { number: needle } },
         ]
@@ -196,6 +260,9 @@ export async function listOperations(
       id: row.id,
       operationId: row.id,
       kind: row.kind,
+      isDefect: row.writeOff?.isDefect,
+      packing: !!row.packDocument,
+      drying: !!(row.ovenLoad || row.production?.ovenId),
       number: documentNumber(row),
       ...stamp(row),
       correction: row.correction,

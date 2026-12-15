@@ -110,11 +110,17 @@ async function scenario() {
         weight: '30000.000',
       })
     ).json().balances[0].batchId;
-    for (let i = 0; i < 1000; i++)
-      await call(i % 20, 'production', {
-        inputs: [{ batchId: raw, weight: '20.000' }],
-        outputs: [{ productTypeId, weight: '19.000' }],
+    for (let i = 0; i < 1000; i++) {
+      const load = await call(i % 20, 'oven-loads', {
+        batchId: raw,
+        weight: '20.000',
       });
+      await call(i % 20, 'drying', {
+        ovenId: load.json().balances[1].batchId,
+        productTypeId,
+        weight: '19.000',
+      });
+    }
   } else {
     const products = await db.sku.findMany({
       where: { code: { startsWith: 'load-' } },

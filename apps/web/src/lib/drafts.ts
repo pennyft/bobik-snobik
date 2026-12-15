@@ -22,7 +22,13 @@ export type Draft = {
   idempotencyKey?: string;
   pending?: Pending;
 };
-export type Option = { id: string; title: string };
+export type Option = {
+  id: string;
+  title: string;
+  packGrams?: number;
+  version?: string;
+  quantity?: string;
+};
 type Choices = {
   key: string;
   userId: string;
@@ -192,6 +198,14 @@ export const saveChoices = (userId: string, path: string, options: Option[]) =>
 
 export function formFields(form: HTMLFormElement): DraftFields {
   return [...new FormData(form)].flatMap(([key, value]) =>
-    typeof value === 'string' && value.length <= 500 ? [[key, value]] : [],
+    typeof value === 'string' &&
+    value.length <=
+      (key === 'load'
+        ? 2048
+        : key.startsWith('sku-') && key.endsWith('Label')
+          ? 800
+          : 500)
+      ? [[key, value]]
+      : [],
   );
 }

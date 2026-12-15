@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { api, downloadReport, type Entry } from '../lib/api';
 import { DataTable, SectionHeading } from '../components/workspace';
 import { message } from './access/forms';
-import { Picker } from './inventory';
+import { Picker, kg } from './inventory';
 import { actionLabels } from './stock-documents';
 
 const types = {
@@ -41,7 +41,7 @@ type Document = {
   dateTo: string;
   sections: (Result & { type: Type | Section })[];
 };
-type BatchOption = { id: string; number: string; name: string };
+type BatchOption = { kind: string; id: string; number: string; name: string };
 type Staff = { id: string; displayName: string };
 
 const today = () =>
@@ -50,6 +50,59 @@ const today = () =>
   );
 const date = (value: string) => value.split('-').reverse().join('.');
 
+function ShipmentReport({ section }: { section: Result }) {
+  const get = (row: Row, key: string) =>
+    row.cells[section.columns.indexOf(key)] ?? '—';
+  const documents = new Map<string, Row[]>();
+  for (const row of section.rows) {
+    const key = get(row, 'Документ');
+    const items = documents.get(key) ?? [];
+    items.push(row);
+    documents.set(key, items);
+  }
+  return (
+    <>
+      {[...documents].map(([number, rows]) => {
+        const first = rows[0]!;
+        const total = get(first, 'Документ, кг');
+        return (
+          <div className="shipment-group" key={number}>
+            <h3>
+              {number} · {date(get(first, 'Дата'))} · {get(first, 'Покупатель')}
+            </h3>
+            <p>
+              {get(first, 'Доставка')} · {get(first, 'Сотрудник')} ·{' '}
+              <strong>
+                {total === '—'
+                  ? 'Продолжение документа'
+                  : 'Весь документ: ' + kg(total)}
+              </strong>
+            </p>
+            <DataTable<Row>
+              label={'Состав ' + number}
+              rows={rows}
+              identify={(row) => row.id}
+              columns={[
+                'Продукция',
+                'Наименование',
+                'Артикул',
+                'Фасовка, г',
+                'Пачек',
+                'Вес, кг',
+              ].map((label) => ({
+                label,
+                cell: (row) =>
+                  label === 'Вес, кг'
+                    ? kg(get(row, label)).slice(0, -3)
+                    : get(row, label),
+              }))}
+            />
+          </div>
+        );
+      })}
+    </>
+  );
+}
 export function Reports() {
   const [type, setType] = useState<Type>('combined');
   const [selected, setSelected] = useState<Section[]>(['balances']);
@@ -174,13 +227,24 @@ export function Reports() {
               </select>
             </label>
           )}
+          {(type === 'balances' ||
+            (combined && selected.includes('balances'))) && (
+            <label className="check">
+              <input type="checkbox" name="detail" value="batches" />
+              Показать партии сырья
+            </label>
+          )}
           {type === 'batch-movement' && (
             <Picker<BatchOption>
               key={kind}
               path={`/batches?kind=${kind || 'RAW'}`}
               name="batchId"
-              label="Партия"
-              title={(item) => `${item.number} · ${item.name}`}
+              label={kind === 'RAW' ? 'Партия' : 'Продукция'}
+              title={(item) =>
+                item.kind === 'RAW'
+                  ? item.number + ' · ' + item.name
+                  : item.name
+              }
             />
           )}
           {type === 'shipments' && (
@@ -267,8 +331,12 @@ export function Reports() {
                 <Picker<BatchOption>
                   path="/batches"
                   name="batchId"
-                  label="Партия"
-                  title={(item) => `${item.number} · ${item.name}`}
+                  label="Партия сырья или продукция"
+                  title={(item) =>
+                    item.kind === 'RAW'
+                      ? item.number + ' · ' + item.name
+                      : item.name
+                  }
                   optional
                 />
               )}
@@ -341,14 +409,13 @@ export function Reports() {
             >
               <SectionHeading
                 title={section.title}
-                note={`${section.type === 'balances' ? `На конец ${date(section.dateTo)} · ` : ''}Строк: ${section.total}${!section.metrics && section.weight !== undefined ? ` · итого ${section.weight.replace('.', ',')} кг` : ''}`}
+                note={`${section.type === 'balances' ? `На конец ${date(section.dateTo)} · ` : ''}Строк: ${section.total}${!section.metrics && section.weight !== undefined ? ` · итого ${kg(section.weight)}` : ''}`}
               />
               {!!section.metrics?.length && (
                 <ul className="report-metrics">
                   {section.metrics.map((metric) => (
                     <li key={metric.name}>
-                      {metric.name}{' '}
-                      <strong>{metric.weight.replace('.', ',')} кг</strong>
+                      {metric.name} <strong>{kg(metric.weight)}</strong>
                     </li>
                   ))}
                 </ul>
@@ -364,7 +431,7 @@ export function Reports() {
                       { label: 'Получатель', cell: (row) => row.name },
                       {
                         label: 'Вес, кг',
-                        cell: (row) => row.weight.replace('.', ','),
+                        cell: (row) => kg(row.weight).slice(0, -3),
                         numeric: true,
                       },
                     ]}
@@ -372,22 +439,28 @@ export function Reports() {
                 </>
               )}
               {!section.total && <p>По выбранным условиям записей нет.</p>}
-              <DataTable<Row>
-                rows={section.rows}
-                identify={(row) => row.id}
-                label={section.title}
-                columns={section.columns.map((label, index) => ({
-                  label,
-                  cell: (row) =>
-                    label === 'Вес, кг'
-                      ? row.cells[index]?.replace('.', ',')
-                      : section.type === 'audit' && label === 'Действие'
-                        ? (actionLabels[row.cells[index] ?? ''] ??
-                          row.cells[index])
-                        : row.cells[index],
-                  numeric: label === 'Вес, кг',
-                }))}
-              />
+              {section.type === 'shipments' ? (
+                <ShipmentReport section={section} />
+              ) : (
+                <DataTable<Row>
+                  rows={section.rows}
+                  identify={(row) => row.id}
+                  label={section.title}
+                  columns={section.columns.map((label, index) => ({
+                    label,
+                    cell: (row) =>
+                      label.endsWith(', кг') && row.cells[index] !== '—'
+                        ? kg(row.cells[index]!).slice(0, -3)
+                        : label === 'Дата' && section.type !== 'audit'
+                          ? date(row.cells[index]!)
+                          : section.type === 'audit' && label === 'Действие'
+                            ? (actionLabels[row.cells[index] ?? ''] ??
+                              row.cells[index])
+                            : row.cells[index],
+                    numeric: label.endsWith(', кг'),
+                  }))}
+                />
+              )}
               {combined && section.total > section.rows.length && (
                 <p>
                   В предпросмотре первые {section.rows.length} строк. В выгрузку

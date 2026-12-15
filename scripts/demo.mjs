@@ -161,34 +161,56 @@ async function activate(login, temp) {
     supplierId: s[2],
     weight: '248.620',
   });
-  const earlierRun = await historical('PRODUCTION', day(-10), {
-    inputs: [
-      { batchId: earlierReceipt.balances[0].batchId, weight: '175.480' },
-    ],
-    outputs: [{ productTypeId: p[3], weight: '155.625' }],
-  });
+  async function dry(batchId, input, productTypeId, weight) {
+    const load = await api(
+      '/oven-loads',
+      { batchId, weight: input },
+      act.P,
+      true,
+    );
+    return api(
+      '/drying',
+      { ovenId: load.balances[1].batchId, productTypeId, weight },
+      act.P,
+      true,
+    );
+  }
+  const earlierRun = await dry(
+    earlierReceipt.balances[0].batchId,
+    '175.480',
+    p[3],
+    '155.625',
+  );
   const earlierBatch = earlierRun.balances[1];
-  await historical('SHIPMENT', day(-8), {
-    customerId: c[2],
-    items: [{ skuId: sku[3], packs: 290 }],
-  });
-  const initialWriteOff = await historical('WRITE_OFF', day(-7), {
-    batchId: earlierBatch.batchId,
-    weight: '3.200',
-    reason: 'Повреждение упаковки',
-  });
+  await api(
+    '/shipments',
+    {
+      customerId: c[2],
+      items: [{ skuId: sku[3], packs: 290 }],
+    },
+    act.S,
+    true,
+  );
+  const initialWriteOff = await api(
+    '/write-offs',
+    {
+      batchId: earlierBatch.batchId,
+      weight: '3.200',
+      reason: 'Повреждение упаковки',
+    },
+    act.S,
+    true,
+  );
   await api(
     '/corrections',
     {
       originalOperationId: initialWriteOff.operationId,
-      effectiveDate: day(-6),
       reason: 'Уточнение веса после контрольного взвешивания',
       replacement: {
         kind: 'WRITE_OFF',
         payload: {
           batchId: earlierBatch.batchId,
           weight: '2.750',
-          effectiveDate: day(-6),
           reason: 'Повреждение упаковки, вес подтверждён',
         },
       },
@@ -225,15 +247,7 @@ async function activate(login, temp) {
     [3, 3, '95', '87.250'],
     [6, 0, '105', '75.500'],
   ]) {
-    const r = await api(
-      '/production',
-      {
-        inputs: [{ batchId: raw[i].batchId, weight: w }],
-        outputs: [{ productTypeId: p[j], weight: y }],
-      },
-      act.P,
-      true,
-    );
+    const r = await dry(raw[i].batchId, w, p[j], y);
     out.push(r.balances[1]);
   }
   for (const [i, rows] of [

@@ -1,32 +1,82 @@
+import { createHash } from 'node:crypto';
+export const skuVersion = (sku: {
+  id: string;
+  article: string;
+  name: string;
+  packGrams: number;
+  productTypeId: string;
+}) =>
+  createHash('sha256')
+    .update(
+      JSON.stringify([
+        sku.id,
+        sku.article,
+        sku.name,
+        sku.packGrams,
+        sku.productTypeId,
+      ]),
+    )
+    .digest('hex');
 import { Prisma } from '@prisma/client';
 import { ApiError, missing } from '../../lib/http.js';
 import type { Document } from './contracts.js';
 import { parseWeight, formatGrams, MAX_GRAMS } from './domain/ledger.js';
 
+export const stockVersion = (
+  sku: Parameters<typeof skuVersion>[0] & { active: boolean },
+) =>
+  createHash('sha256')
+    .update(skuVersion(sku) + String(sku.active))
+    .digest('hex');
 type Expense = Extract<Document, { kind: 'SHIPMENT' | 'WRITE_OFF' }>;
 type Packs = Extract<Document, { kind: 'SHIPMENT' }>['payload']['items'];
 
-export async function loadSkus(db: Prisma.TransactionClient, items: Packs) {
+export async function loadSkus(
+  db: Prisma.TransactionClient,
+  items: Packs,
+  mode: 'SHIPMENT' | 'PACKING' | 'PACK_WRITE_OFF' = 'SHIPMENT',
+) {
   const ids = items.map((item) => item.skuId);
-  await db.$queryRaw`SELECT s.id FROM skus s JOIN product_types p ON p.id=s.product_type_id WHERE s.id IN (${Prisma.join(ids.map((id) => Prisma.sql`${id}::uuid`))}) ORDER BY s.id FOR SHARE OF s,p`;
+  const locking =
+    mode === 'SHIPMENT'
+      ? Prisma.sql`FOR SHARE OF s,p`
+      : Prisma.sql`FOR UPDATE OF s FOR SHARE OF p`;
+  await db.$queryRaw`SELECT s.id FROM skus s JOIN product_types p ON p.id=s.product_type_id WHERE s.id IN (${Prisma.join(ids.map((id) => Prisma.sql`${id}::uuid`))}) ORDER BY s.id ${locking}`;
   const skus = await db.sku.findMany({
-    where: { id: { in: ids }, active: true, productType: { active: true } },
-    include: { productType: true },
+    where: {
+      id: { in: ids },
+      ...(mode === 'PACK_WRITE_OFF'
+        ? {}
+        : { active: true, productType: { active: true } }),
+    },
+    include: { productType: true, stock: { select: { id: true } } },
   });
   if (skus.length !== ids.length)
     throw new ApiError(
       409,
       'DIRECTORY_UNAVAILABLE',
-      'Выберите действующие товары',
+      'Товар или вид продукции больше недоступен. Выберите действующий товар заново.',
     );
   const byId = new Map(skus.map((sku) => [sku.id, sku]));
-  return items.map(({ skuId, packs }) => {
+  return items.map(({ skuId, packs, version }) => {
     const sku = byId.get(skuId)!;
+    if (
+      version &&
+      version !==
+        (mode === 'PACK_WRITE_OFF' ? stockVersion(sku) : skuVersion(sku))
+    )
+      throw new ApiError(
+        409,
+        'SKU_CHANGED',
+        'Товар или фасовка изменились. Выберите товар заново и проверьте вес.',
+      );
     const grams = BigInt(packs) * BigInt(sku.packGrams);
     if (grams > MAX_GRAMS)
-      throw new ApiError(400, 'WEIGHT_LIMIT', 'Превышен предел веса отгрузки');
+      throw new ApiError(400, 'WEIGHT_LIMIT', 'Превышен предел веса позиции');
     return {
       productTypeId: sku.productTypeId,
+      brand: sku.brand,
+      packedId: sku.stock?.id,
       grams,
       snapshot: {
         skuId,
@@ -81,7 +131,11 @@ export async function prepareExpense(
   } else
     totals.set(command.payload.batchId, parseWeight(command.payload.weight));
   const batches = await db.batch.findMany({
-    where: { id: { in: [...totals.keys()] }, balance: { isNot: null } },
+    where: {
+      id: { in: [...totals.keys()] },
+      kind: { in: ['RAW', 'PRODUCT'] },
+      balance: { isNot: null },
+    },
     include: { balance: true },
   });
   if (batches.length !== totals.size) {
@@ -95,10 +149,13 @@ export async function prepareExpense(
   }
   if (command.kind === 'WRITE_OFF') {
     const batch = batches[0]!;
+    if (command.payload.isDefect && batch.kind !== 'PRODUCT')
+      throw new ApiError(400, 'INVALID_DEFECT', 'Выберите сушёную продукцию.');
     await db.writeOff.create({
       data: {
         operationId: operation.id,
         number,
+        isDefect: command.payload.isDefect,
         reason: command.payload.reason,
         batchId: batch.id,
         batchSnapshot: batch.number,

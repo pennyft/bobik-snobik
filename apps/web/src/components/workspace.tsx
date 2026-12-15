@@ -13,6 +13,7 @@ import {
   Layers3,
   MoreHorizontal,
   Package,
+  PackageCheck,
   Settings2,
   Truck,
   UserRound,
@@ -51,15 +52,15 @@ export function Brand() {
 
 type Destination = { to: string; label: string; icon: LucideIcon };
 const home: Destination = { to: '/', label: 'Главная', icon: House };
-const raw: Destination = { to: '/raw-batches', label: 'Сырьё', icon: Package };
+const raw: Destination = { to: '/raw-batches', label: 'Сырое', icon: Package };
 const products: Destination = {
   to: '/product-batches',
-  label: 'Продукция',
+  label: 'Высушено',
   icon: Layers3,
 };
 const production: Destination = {
   to: '/production',
-  label: 'Выпуск',
+  label: 'В печи',
   icon: Factory,
 };
 const shipments: Destination = {
@@ -152,8 +153,17 @@ export function AppShell({
   const work = [
     home,
     ...(access.raw ? [raw] : []),
-    products,
     ...(access.raw ? [production] : []),
+    products,
+    ...(access.production || access.shipping
+      ? [
+          {
+            to: '/packed-stock',
+            label: 'Готовая продукция',
+            icon: PackageCheck,
+          },
+        ]
+      : []),
     ...(access.shipments ? [shipments] : []),
     writeOffs,
   ];
@@ -167,12 +177,9 @@ export function AppShell({
   const mobile = [
     home,
     ...(access.raw ? [raw] : []),
+    ...(access.raw ? [production] : []),
     products,
-    ...(access.shipments && !access.raw
-      ? [shipments]
-      : access.raw
-        ? [production]
-        : []),
+    ...(access.shipments && !access.raw ? [shipments] : []),
   ];
   const more = [...work, ...admin].filter((item) => !mobile.includes(item));
   const links = (items: Destination[], close = false) =>

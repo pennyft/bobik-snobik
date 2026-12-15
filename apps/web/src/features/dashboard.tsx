@@ -28,6 +28,9 @@ const headings: Record<Role, string> = {
 };
 const names: Record<string, string> = {
   RECEIPT: 'Приём',
+  OVEN_LOAD: 'В печи',
+  PACKING: 'Фасовка',
+  PACK_WRITE_OFF: 'Брак пачек',
   PRODUCTION: 'Выпуск',
   SHIPMENT: 'Отгрузка',
   WRITE_OFF: 'Списание',
@@ -35,8 +38,8 @@ const names: Record<string, string> = {
 };
 const receipt = { to: '/raw-batches/new', label: 'Приём сырья', icon: Plus };
 const production = {
-  to: '/production/new',
-  label: 'Выпуск продукции',
+  to: '/production',
+  label: 'В печи',
   icon: Factory,
 };
 const shipment = {
@@ -141,14 +144,16 @@ function StockPreview({ kind }: { kind: Batch['kind'] }) {
   const title = raw ? 'Остатки сырья' : 'Остатки продукции';
   const to = raw ? '/raw-batches' : '/product-batches';
   const status = usePreview<Batch>(
-    `/batches?kind=${kind}&available=true&sort=desc&pageSize=5`,
+    raw
+      ? '/raw-stock?pageSize=5'
+      : `/batches?kind=${kind}&available=true&sort=desc&pageSize=5`,
   );
   return (
     <section className="stock-column">
       <div className="panel-heading">
         <h2>{title}</h2>
         <Link to={to}>
-          Все партии <ArrowRight size={15} aria-hidden="true" />
+          Все позиции <ArrowRight size={15} aria-hidden="true" />
         </Link>
       </div>
       <PreviewNotice
@@ -158,11 +163,14 @@ function StockPreview({ kind }: { kind: Batch['kind'] }) {
       <ul className="stock-preview">
         {status.items?.map((batch) => (
           <li key={batch.id}>
-            <Link to={`${to}/${batch.id}`}>
-              <span>
-                {batch.name}
-                {raw && <small>{batch.number}</small>}
-              </span>
+            <Link
+              to={
+                raw
+                  ? to + '?search=' + encodeURIComponent(batch.name)
+                  : `${to}/${batch.id}`
+              }
+            >
+              <span>{batch.name}</span>
               <strong className="numeric">{kg(batch.quantity)}</strong>
             </Link>
           </li>
@@ -184,7 +192,7 @@ type Operation = {
 function Recent({ sales }: { sales: boolean }) {
   const target = sales ? '/shipments' : '/admin/corrections';
   const status = usePreview<Operation>(
-    `${sales ? '/shipments' : '/admin/operations'}?sort=desc&pageSize=6`,
+    `${sales ? '/shipments' : '/admin/operations'}?sort=desc&pageSize=6${sales ? '' : '&activeOnly=true'}`,
   );
   const title = sales ? 'Последние отгрузки' : 'Последние операции';
   return (
