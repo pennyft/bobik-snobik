@@ -4,9 +4,15 @@ WITH moves AS (
  SELECT batch_id, operation_id, effective_date, created_at, min(id::text) AS first_id,
         sum(delta) AS delta,sum(delta_packs) AS packs
  FROM stock_movements GROUP BY batch_id,operation_id,effective_date,created_at
+), postings AS (
+ SELECT m.batch_id,m.effective_date,coalesce(o.created_at,m.created_at) created_at,
+ coalesce(o.id,m.operation_id),min(m.first_id) first_id,sum(m.packs) packs,sum(m.delta) delta
+ FROM moves m LEFT JOIN corrections c ON c.replacement_operation_id=m.operation_id
+ LEFT JOIN operations o ON o.id=c.operation_id AND o.effective_date=m.effective_date
+ GROUP BY 1,2,3,4
 ), history AS (
  SELECT *,sum(packs) OVER(PARTITION BY batch_id ORDER BY effective_date,created_at,first_id ROWS UNBOUNDED PRECEDING) AS packed_running,sum(delta) OVER(PARTITION BY batch_id ORDER BY effective_date,created_at,first_id ROWS UNBOUNDED PRECEDING) AS running
- FROM moves
+ FROM postings
 ), totals AS (
  SELECT batch_id,sum(packs) AS packs,min(packed_running) AS min_packs,sum(delta) AS quantity,min(running) AS minimum,min(effective_date) AS started
  FROM history GROUP BY batch_id
@@ -24,6 +30,12 @@ WITH moves AS (
  UNION ALL SELECT operation_id,batch_id,-weight FROM write_offs
  UNION ALL SELECT operation_id,product_id,-((good_packs::numeric+bad_packs)*pack_grams/1000+waste_kg) FROM pack_rows WHERE kind='PACKING'
  UNION ALL SELECT operation_id,batch_id,units::numeric*pack_grams/1000 FROM pack_rows
+), pack_units AS (
+ SELECT operation_id,batch_id,units FROM pack_rows
+ UNION ALL SELECT i.shipment_id,i.batch_id,-i.packs FROM shipment_items i JOIN shipments h ON h.operation_id=i.shipment_id WHERE h.stock_model='PACKED'
+), expected_units AS (
+ SELECT * FROM pack_units
+ UNION ALL SELECT c.operation_id,u.batch_id,-u.units FROM corrections c JOIN pack_units u ON u.operation_id=c.original_operation_id
 ), expected AS (
  SELECT * FROM documents
  UNION ALL SELECT c.operation_id,d.batch_id,-d.delta FROM corrections c
@@ -48,7 +60,7 @@ WITH moves AS (
  OR s.quantity*1000<>s.packs::numeric*k.pack_grams
  UNION ALL
  SELECT 'pack movement',coalesce(l.operation_id,m.operation_id)
- FROM pack_rows l FULL JOIN (SELECT * FROM moves WHERE packs IS NOT NULL) m USING (operation_id,batch_id)
+ FROM expected_units l FULL JOIN (SELECT * FROM moves WHERE packs IS NOT NULL) m USING (operation_id,batch_id)
  WHERE l.units IS DISTINCT FROM m.packs
  UNION ALL
  SELECT 'pack document',l.operation_id FROM pack_rows l JOIN pack_documents d USING(operation_id)
@@ -58,10 +70,15 @@ WITH moves AS (
  OR (l.kind='PACKING' AND l.good_packs=0)
  UNION ALL
  SELECT 'drying',l.operation_id FROM oven_loads l
- LEFT JOIN production_runs p ON p.oven_id=l.oven_id
+ LEFT JOIN corrections cancelled ON cancelled.original_operation_id=l.operation_id
+ LEFT JOIN production_runs p ON p.oven_id=l.oven_id AND NOT EXISTS (SELECT FROM corrections c WHERE c.original_operation_id=p.operation_id)
  LEFT JOIN stock_balances s ON s.batch_id=l.oven_id
- WHERE s.quantity IS DISTINCT FROM CASE WHEN p.operation_id IS NULL THEN l.weight ELSE 0 END
+ WHERE s.quantity IS DISTINCT FROM CASE WHEN p.operation_id IS NULL AND cancelled.operation_id IS NULL THEN l.weight ELSE 0 END OR (cancelled.operation_id IS NOT NULL AND p.operation_id IS NOT NULL)
  OR (p.operation_id IS NOT NULL AND NOT EXISTS (SELECT FROM production_inputs i WHERE i.run_id=p.operation_id AND i.batch_id=l.batch_id AND i.weight=l.weight))
+ UNION ALL
+ SELECT 'shipment model',h.operation_id FROM shipments h JOIN shipment_items i ON i.shipment_id=h.operation_id JOIN batches b ON b.id=i.batch_id
+ WHERE (h.stock_model='PACKED' AND (b.kind<>'PACKED' OR b.sku_id IS DISTINCT FROM i.sku_id OR i.packs IS NULL))
+ OR (h.stock_model='BULK' AND b.kind<>'PRODUCT')
  UNION ALL
  SELECT 'pack',shipment_id FROM shipment_items WHERE legacy_batch_id IS NULL AND (sku_id IS NULL OR weight*1000 IS DISTINCT FROM packs::numeric*pack_grams)
  UNION ALL

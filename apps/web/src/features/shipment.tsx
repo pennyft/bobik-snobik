@@ -11,6 +11,8 @@ import { field, message, RequiredField } from './access/forms';
 import { useList } from './access/admin';
 
 type Sku = {
+  packs?: string;
+  active?: boolean;
   brand?: string;
   id: string;
   name: string;
@@ -33,7 +35,7 @@ type Line = {
 };
 type Check = {
   customer: string;
-  balances: { id: string; quantity: string }[];
+  balances: { number: string; packs: string; quantity: string }[];
   items: {
     skuId: string;
     skuName: string;
@@ -99,7 +101,7 @@ export function ProductLines({
     () => Math.max(...rows.map((r) => r.id)) + 1,
   );
   const credit = new Map<string, bigint>();
-  if (correction)
+  if (packing && correction)
     for (const id of saved.getAll('shipmentRow')) {
       const line = createRow(Number(id), saved);
       credit.set(
@@ -107,9 +109,12 @@ export function ProductLines({
         (credit.get(line.product) ?? 0n) + amount(line.grams, line.packs),
       );
     }
-  const first = useList<Batch>(products, online);
+  const first = useList<Batch>(products, online && packing);
   const common = rows[0]?.product ?? '';
-  const catalog = useList<Sku>(skuPath(common), online && !!common);
+  const catalog = useList<Sku>(
+    packing ? skuPath(common) : '/packed-stock',
+    online && (!packing || !!common),
+  );
   const [notice, setNotice] = useState('');
   const [stocks, setStocks] = useState<Record<string, string>>({});
   const draftRows = useRef(rows);
@@ -122,19 +127,33 @@ export function ProductLines({
     if (!selected.length) return;
     let active = true;
     const ids = [...new Set(selected.map((r) => r.sku))].join(',');
-    void api<{ items: Sku[]; balances: Check['balances'] }>(
-      '/skus?pageSize=100&skuIds=' + encodeURIComponent(ids),
+    void api<{ items: Sku[]; balances?: { id: string; quantity: string }[] }>(
+      (packing ? '/skus' : '/packed-stock') +
+        '?pageSize=100&skuIds=' +
+        encodeURIComponent(ids),
     )
       .then((result) => {
         if (!active) return;
         setStocks(
-          Object.fromEntries(result.balances.map((b) => [b.id, b.quantity])),
+          Object.fromEntries(
+            packing
+              ? (result.balances ?? []).map((b) => [b.id, b.quantity])
+              : selected.map((r) => [
+                  r.sku,
+                  result.items.find((x) => x.id === r.sku)?.packs ?? '0',
+                ]),
+          ),
         );
         if (
           selected.some(
             (r) =>
               !result.items.some(
                 (s) => s.id === r.sku && s.version === r.version,
+              ) &&
+              !(
+                correction &&
+                !packing &&
+                !result.items.some((s) => s.id === r.sku)
               ),
           )
         )
@@ -148,7 +167,7 @@ export function ProductLines({
     return () => {
       active = false;
     };
-  }, [online]);
+  }, [online, packing, correction]);
   const totals = new Map<string, bigint>();
   let total = 0n,
     loss = 0n;
@@ -174,7 +193,7 @@ export function ProductLines({
     <>
       {!packing && (
         <>
-          <input type="hidden" name="shipmentV11" value="1" />
+          <input type="hidden" name="shipmentV12" value="1" />
           <Picker<Entry>
             path="/directories/customers"
             label="Покупатель"
@@ -187,7 +206,7 @@ export function ProductLines({
       {notice && <p role="alert">{notice}</p>}
       {rows.map((row, index) => {
         const { id, product } = row;
-        const quantity = stocks[product] ?? row.quantity;
+        const quantity = stocks[packing ? product : row.sku] ?? row.quantity;
         return (
           <fieldset className="form-fields stock-line" key={id}>
             <legend>Позиция {index + 1}</legend>
@@ -195,60 +214,78 @@ export function ProductLines({
             <input type="hidden" name={'grams-' + id} value={row.grams} />
             <input type="hidden" name={'version-' + id} value={row.version} />
             <input type="hidden" name={'quantity-' + id} value={quantity} />
-            <Picker
-              path={products}
-              shared={first}
-              label={'Сушёная продукция ' + (index + 1)}
-              name={'product-' + id}
-              title={(b) => b.name}
-              metadata={(b) => ({ quantity: b.quantity })}
-              onPick={(product, option) =>
-                update(id, {
-                  product,
-                  name: option?.title ?? '',
-                  quantity: option?.quantity ?? '',
-                  sku: '',
-                  version: '',
-                  grams: 0,
-                  changed: true,
-                })
-              }
-            />
-            {product && (
+            {packing && (
+              <Picker
+                path={products}
+                shared={first}
+                label={'Сушёная продукция ' + (index + 1)}
+                name={'product-' + id}
+                title={(b) => b.name}
+                metadata={(b) => ({ quantity: b.quantity })}
+                onPick={(product, option) =>
+                  update(id, {
+                    product,
+                    name: option?.title ?? '',
+                    quantity: option?.quantity ?? '',
+                    sku: '',
+                    version: '',
+                    grams: 0,
+                    changed: true,
+                  })
+                }
+              />
+            )}
+            {(!packing || product) && (
               <>
-                <small>
-                  {correction ? 'Сейчас на складе' : 'Доступно'}:{' '}
-                  {quantity ? kg(quantity) : 'проверяем…'}
-                </small>
+                {packing && (
+                  <small>
+                    {correction ? 'Сейчас на складе' : 'Доступно'}:{' '}
+                    {quantity ? kg(quantity) : 'проверяем…'}
+                  </small>
+                )}
                 <DraftInput.Provider value={row.changed ? [] : fields}>
                   <Picker<Sku>
                     key={product}
-                    path={skuPath(product)}
-                    shared={product === common ? catalog : undefined}
+                    path={packing ? skuPath(product) : '/packed-stock'}
+                    shared={
+                      !packing || product === common ? catalog : undefined
+                    }
                     label={'Товар ' + (index + 1)}
                     name={'sku-' + id}
                     title={(s) =>
                       s.article +
                       ' · ' +
                       s.name +
-                      (packing && s.brand ? ' · ' + s.brand : '') +
+                      (s.brand ? ' · ' + s.brand : '') +
+                      (s.active === false ? ' · в архиве' : '') +
                       ' · ' +
                       s.packGrams +
                       ' г'
                     }
                     metadata={(s) => ({
                       version: s.version,
+                      quantity: s.packs,
                       packGrams: s.packGrams,
                     })}
                     onPick={(sku, option) =>
                       update(id, {
                         sku,
+                        ...(packing
+                          ? {}
+                          : { quantity: option?.quantity ?? '' }),
                         version: option?.version ?? '',
                         grams: option?.packGrams ?? 0,
                       })
                     }
                   />
                 </DraftInput.Provider>
+                {!packing && row.sku && (
+                  <small>
+                    {online ? 'В наличии' : 'На момент выбора'}:{' '}
+                    {quantity || '0'} пач.
+                    {quantity !== row.quantity ? ' · остаток изменился' : ''}
+                  </small>
+                )}
                 <RequiredField
                   label={
                     (packing ? 'Годных пачек ' : 'Количество пачек ') +
@@ -348,23 +385,24 @@ export function ProductLines({
             Годная продукция {mass(total - loss)} · Брак {mass(loss)}
           </p>
         )}
-        {[...totals].map(([id, used]) => {
-          const row = rows.find((r) => r.product === id)!;
-          const quantity = stocks[id] ?? row.quantity;
-          const left =
-            weightInGrams(quantity || '0') + (credit.get(id) ?? 0n) - used;
-          return (
-            <p key={id} className={left < 0 ? 'error' : ''}>
-              {row.name} · расход {mass(used)} ·{' '}
-              {left < 0
-                ? 'не хватает ' + mass(-left)
-                : 'останется ' + mass(left)}
-              {row.quantity && quantity !== row.quantity
-                ? ' · остаток изменился'
-                : ''}
-            </p>
-          );
-        })}
+        {packing &&
+          [...totals].map(([id, used]) => {
+            const row = rows.find((r) => r.product === id)!;
+            const quantity = stocks[id] ?? row.quantity;
+            const left =
+              weightInGrams(quantity || '0') + (credit.get(id) ?? 0n) - used;
+            return (
+              <p key={id} className={left < 0 ? 'error' : ''}>
+                {row.name} · расход {mass(used)} ·{' '}
+                {left < 0
+                  ? 'не хватает ' + mass(-left)
+                  : 'останется ' + mass(left)}
+                {row.quantity && quantity !== row.quantity
+                  ? ' · остаток изменился'
+                  : ''}
+              </p>
+            );
+          })}
       </section>
     </>
   );
@@ -384,7 +422,10 @@ function selectedItems(values: FormData) {
     throw Error(
       'Выберите товары и укажите целое положительное количество пачек',
     );
-  if (new Set(items.map((x) => x.skuId)).size !== items.length)
+  if (
+    !values.has('shipmentV12') &&
+    new Set(items.map((x) => x.skuId)).size !== items.length
+  )
     throw Error('Выберите разные товары');
   return { ids, items };
 }
@@ -408,7 +449,7 @@ export async function packPreview(
     .join('\n');
 }
 
-export async function checkPacking(values: FormData) {
+export function packingData(values: FormData) {
   const { ids, items } = selectedItems(values);
   let good = 0n,
     loss = 0n;
@@ -451,7 +492,7 @@ export async function checkPacking(values: FormData) {
   const reason = field(values, 'reason').trim() || undefined;
   if (loss && !reason) throw Error('Укажите причину брака.');
   const body = { items: rows, reason };
-  const forecast = await packPreview('packing', body);
+
   return {
     body,
     summary: [
@@ -459,68 +500,49 @@ export async function checkPacking(values: FormData) {
       'Годная продукция: ' + mass(good),
       'Брак: ' + mass(loss) + (reason ? ' · ' + reason : ''),
       'Общий расход: ' + mass(good + loss),
-      '',
-      'Остатки после подтверждения',
-      forecast,
     ].join('\n'),
   };
 }
 
+export async function checkPacking(values: FormData) {
+  const result = packingData(values);
+  const forecast = await packPreview('packing', result.body);
+  return {
+    ...result,
+    summary: result.summary + '\n\nОстатки после подтверждения\n' + forecast,
+  };
+}
 export async function checkShipment(values: FormData) {
-  const { ids, items } = selectedItems(values);
+  const { items } = selectedItems(values);
   const body = { customerId: field(values, 'customer'), items };
   const check = await api<Check>('/shipments/check', 'POST', body);
-  const remaining = new Map(
-    check.balances.map((b) => [b.id, weightInGrams(b.quantity)]),
-  );
   let total = 0n;
-  const details = check.items.map((item) => {
-    const grams = weightInGrams(item.weight);
+  const details = check.items.map((x) => {
+    const grams = BigInt(x.packs) * BigInt(x.packGrams);
     total += grams;
-    const left = (remaining.get(item.batchId) ?? 0n) - grams;
-    if (left < 0n)
-      throw Error(
-        'Недостаточно продукции: ' +
-          item.productSnapshot +
-          '. Проверьте суммарный вес всех фасовок.',
-      );
-    remaining.set(item.batchId, left);
     return (
-      item.article +
+      x.article +
       ' · ' +
-      item.skuName +
+      x.skuName +
       ' · ' +
-      item.packGrams +
+      x.packGrams +
       ' г × ' +
-      item.packs +
+      x.packs +
       ' пач. = ' +
       mass(grams)
     );
   });
-  const changed = check.balances.some((b) =>
-    ids.some(
-      (id) =>
-        field(values, 'product-' + id) === b.id &&
-        field(values, 'quantity-' + id) !== b.quantity,
-    ),
-  );
-  const after = [...remaining].map(
-    ([product, qty]) =>
-      check.items.find((item) => item.batchId === product)?.productSnapshot +
-      ': ' +
-      mass(qty),
-  );
   return {
     body,
-    summary:
-      (changed ? 'Остатки изменились. Проверьте новые значения. ' : '') +
-      check.customer +
-      ' · ' +
-      '\n' +
-      details.join('\n') +
-      '\nИтого ' +
-      mass(total) +
-      '\nПосле отгрузки: ' +
-      after.join('; '),
+    summary: [
+      check.customer,
+      ...details,
+      'Итого ' + mass(total),
+      '',
+      'Остатки после отгрузки',
+      ...check.balances.map(
+        (b) => b.number + ' · ' + b.packs + ' пач. · ' + kg(b.quantity),
+      ),
+    ].join('\n'),
   };
 }

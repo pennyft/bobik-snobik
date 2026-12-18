@@ -6,6 +6,10 @@ import { performance } from 'node:perf_hooks';
 import { setTimeout as wait } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { PrismaClient } from '@prisma/client';
+import {
+  stockVersion,
+  skuVersion,
+} from '../dist/modules/inventory/expenses.js';
 import { buildServer } from '../dist/app/server.js';
 import {
   temporaryPassword,
@@ -84,7 +88,11 @@ async function scenario() {
   const shipment = (i, batches, customer = customerId) =>
     call(i, 'shipments', {
       customerId: customer,
-      items: batches.map((b) => ({ skuId: b.id, packs: 1 })),
+      items: batches.map((b) => ({
+        skuId: b.id,
+        packs: 1,
+        version: stockVersion(b),
+      })),
     });
   if (mode === 'init') {
     const materialTypeId = await entry(db.materialType),
@@ -121,6 +129,18 @@ async function scenario() {
         weight: '19.000',
       });
     }
+    const skus = await db.sku.findMany({
+      where: { productTypeId, code: { startsWith: 'load-' } },
+    });
+    for (let j = 0; j < skus.length; j += 100)
+      await call(0, 'packing', {
+        items: skus.slice(j, j + 100).map((s) => ({
+          skuId: s.id,
+          productTypeId,
+          packs: 10000,
+          version: skuVersion(s),
+        })),
+      });
   } else {
     const products = await db.sku.findMany({
       where: { code: { startsWith: 'load-' } },

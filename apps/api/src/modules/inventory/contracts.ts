@@ -49,6 +49,7 @@ const packItem = z.strictObject({
 });
 export const packingBody = z
   .strictObject({
+    effectiveDate: z.iso.date().optional(),
     items: z
       .array(packItem)
       .min(1)
@@ -87,11 +88,26 @@ export const shipmentBody = z.strictObject({
     .min(1)
     .max(100)
     .refine(
-      (rows) =>
-        new Set(rows.map((row) => row.skuId.toLowerCase())).size ===
-        rows.length,
-      'Товары не должны повторяться',
-    ),
+      (rows) => rows.every((row) => row.version),
+      'Выберите готовые пачки заново',
+    )
+    .transform((rows, ctx) => {
+      const grouped = new Map<string, (typeof rows)[number]>();
+      for (const line of rows) {
+        const id = line.skuId.toLowerCase();
+        const prev = grouped.get(id);
+        const packs = (prev?.packs ?? 0) + line.packs;
+        if (packs > 2147483647 || (prev && prev.version !== line.version)) {
+          ctx.addIssue({
+            code: 'custom',
+            message: 'Проверьте количество и версию товара',
+          });
+          return z.NEVER;
+        }
+        grouped.set(id, { ...line, skuId: id, packs });
+      }
+      return [...grouped.values()];
+    }),
   effectiveDate: z.iso.date().optional(),
 });
 export const writeOffBody = z.strictObject({
@@ -107,6 +123,23 @@ export const documentBody = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('SHIPMENT'), payload: shipmentBody }),
   z.strictObject({ kind: z.literal('WRITE_OFF'), payload: writeOffBody }),
 ]);
+const replacementBody = z.discriminatedUnion('kind', [
+  ...documentBody.options,
+  z.strictObject({
+    kind: z.literal('OVEN_LOAD'),
+    payload: ovenBody.extend({ effectiveDate: z.iso.date().optional() }),
+  }),
+  z.strictObject({
+    kind: z.literal('PACKING'),
+    payload: packingBody.safeExtend({ effectiveDate: z.iso.date().optional() }),
+  }),
+  z.strictObject({
+    kind: z.literal('PACK_WRITE_OFF'),
+    payload: packWriteOffBody.extend({
+      effectiveDate: z.iso.date().optional(),
+    }),
+  }),
+]);
 export const correctionBody = z.strictObject({
   originalOperationId: z.uuid(),
   reason,
@@ -115,7 +148,7 @@ export const correctionBody = z.strictObject({
     .string()
     .regex(/^[a-f0-9]{64}$/)
     .optional(),
-  replacement: documentBody.optional(),
+  replacement: replacementBody.optional(),
 });
 export type Document = z.infer<typeof documentBody>;
 export type CorrectionBody = z.infer<typeof correctionBody>;

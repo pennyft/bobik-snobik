@@ -40,6 +40,7 @@ const reportResponse = z.object({
 });
 const exportsInProgress = new Set<string>();
 const combinedResponse = z.object({
+  productDefects: z.string().optional(),
   dateFrom: z.iso.date(),
   dateTo: z.iso.date(),
   sections: z.array(

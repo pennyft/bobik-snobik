@@ -387,6 +387,7 @@ function App() {
             />
           </Routes>
         ) : !network &&
+          !(admin && location.pathname === '/admin/corrections/new') &&
           !draftPaths.some(([path]) => path === location.pathname) ? (
           <section className="panel stack">
             <SectionHeading
@@ -450,7 +451,11 @@ function App() {
               path="/packed-stock"
               element={
                 canPost || canShip ? (
-                  <PackedStock canPack={canPost} canWriteBulk={canShip} />
+                  <PackedStock
+                    admin={admin}
+                    canPack={canPost}
+                    canWriteBulk={canShip}
+                  />
                 ) : (
                   denied
                 )

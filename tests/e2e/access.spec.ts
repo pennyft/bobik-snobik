@@ -21,9 +21,8 @@ async function section(page: Page, name: string) {
   }
 }
 
-test('администратор входит, меняет пароль, управляет сотрудником и справочником', async ({
-  page,
-}) => {
+test.beforeAll(async ({ browser, baseURL }) => {
+  const page = await browser.newPage({ baseURL });
   const login = process.env.E2E_ADMIN_LOGIN;
   const temporary = process.env.E2E_ADMIN_PASSWORD;
   if (!login || !temporary)
@@ -64,6 +63,103 @@ test('администратор входит, меняет пароль, упр
   };
   await page.getByRole('button', { name: 'Скрыть пароль' }).click();
 
+  await page.close();
+  const employee = await browser.newPage({ baseURL });
+  await employee.goto('/login');
+  await employee.getByLabel('Логин').fill(producer.login);
+  await employee.getByLabel('Пароль', { exact: true }).fill(producer.temporary);
+  await employee.getByRole('button', { name: 'Войти' }).click();
+  await employee.getByLabel('Текущий пароль').fill(producer.temporary);
+  producer.password = randomBytes(24).toString('base64url');
+  await employee.getByLabel('Новый пароль').fill(producer.password);
+  await employee.getByRole('button', { name: 'Сменить пароль' }).click();
+  await expect(employee.getByRole('navigation')).toBeVisible();
+  await employee.close();
+});
+async function seedWorkflow(
+  page: Page,
+  purpose: 'raw' | 'pack' | 'ship' | 'delivered',
+) {
+  const origin = new URL(page.url()).origin;
+  const csrf = (await (await page.request.get('/api/v1/auth/csrf')).json())
+    .csrfToken;
+  const get = async (path: string) =>
+    (await (await page.request.get('/api/v1/' + path)).json()).items as {
+      id: string;
+      name: string;
+      article: string;
+      version: string;
+      productTypeId: string;
+      quantity: string;
+    }[];
+  const entry = async (path: string, name: string) =>
+    (await get('directories/' + path)).find((x) => x.name === name)!.id;
+  const post = async (path: string, data: object) => {
+    const res = await page.request.post('/api/v1/' + path, {
+      headers: {
+        origin,
+        'x-csrf-token': csrf,
+        'idempotency-key': randomUUID(),
+      },
+      data,
+    });
+    expect(res.ok(), path + ' ' + res.status()).toBeTruthy();
+    return res.json();
+  };
+  const raw = async (batchNumber: string, weight: string) =>
+    post('receipts', {
+      batchNumber,
+      weight,
+      materialTypeId: await entry('material-types', 'Тестовое сырьё'),
+      supplierId: await entry('suppliers', 'Тестовый поставщик'),
+    });
+  if (purpose === 'raw') return raw('С-Черновик', '3.001');
+  const skus = await get('skus');
+  const items = ['0050', '00100'].map((article, j) => {
+    const x = skus.find((s) => s.article === article)!;
+    return {
+      skuId: x.id,
+      version: x.version,
+      productTypeId: x.productTypeId,
+      packs: j ? 10 : 3,
+    };
+  });
+  if (purpose !== 'pack') {
+    const source = await raw('Испытание-' + randomUUID(), '2');
+    const load = await post('oven-loads', {
+      batchId: source.balances[0].batchId,
+      weight: '2',
+    });
+    await post('drying', {
+      ovenId: load.balances[1].batchId,
+      weight: '1.15',
+      productTypeId: items[0]!.productTypeId,
+    });
+  }
+  await post('packing', { items });
+  if (purpose === 'pack') return;
+  const ready = await get('packed-stock');
+  const sale = await post('shipments', {
+    customerId: await entry('customers', 'Тестовый получатель'),
+    items: items.map(({ skuId }, j) => ({
+      skuId,
+      version: ready.find((x) => x.id === skuId)!.version,
+      packs: j ? 10 : 1,
+    })),
+  });
+  if (purpose === 'delivered')
+    await post('shipments/' + sale.operationId + '/delivery', {
+      status: 'DELIVERED',
+      revision: 0,
+    });
+  return sale.number;
+}
+test('администратор входит и управляет справочниками', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto('/login');
+  await page.getByLabel('Логин').fill(administrator.login);
+  await page.getByLabel('Пароль', { exact: true }).fill(administrator.password);
+  await page.getByRole('button', { name: 'Войти' }).click();
   await section(page, 'Справочники');
   const directory = `Тестовый справочник ${randomUUID()}`;
   const createRow = page
@@ -126,12 +222,8 @@ test('принимает сырьё, проводит выпуск и восст
   await page.setViewportSize({ width: 360, height: 800 });
   await page.goto('/login');
   await page.getByLabel('Логин').fill(producer.login);
-  await page.getByLabel('Пароль', { exact: true }).fill(producer.temporary);
+  await page.getByLabel('Пароль', { exact: true }).fill(producer.password!);
   await page.getByRole('button', { name: 'Войти' }).click();
-  await page.getByLabel('Текущий пароль').fill(producer.temporary);
-  producer.password = randomBytes(24).toString('base64url');
-  await page.getByLabel('Новый пароль').fill(producer.password);
-  await page.getByRole('button', { name: 'Сменить пароль' }).click();
   await page.getByRole('link', { name: 'Сырое', exact: true }).click();
   await page.getByRole('link', { name: 'Принять сырьё' }).click();
   await expect(
@@ -237,6 +329,7 @@ test('отгружает две фасовки, списывает, показы
   await page.getByRole('button', { name: 'Войти' }).click();
   await expect(page.getByRole('navigation')).toBeVisible();
 
+  await seedWorkflow(page, 'raw');
   await page.goto('/raw-batches/new');
   await page
     .getByRole('combobox', { name: 'Вид сырья', exact: true })
@@ -244,7 +337,7 @@ test('отгружает две фасовки, списывает, показы
   await page
     .getByRole('combobox', { name: 'Поставщик', exact: true })
     .selectOption({ label: 'Тестовый поставщик' });
-  await page.getByLabel('Номер партии').fill('С-308');
+  await page.getByLabel('Номер партии').fill('С-Черновик');
   await expect(
     page.getByText(/Пополнение существующей партии.*3,001 кг/),
   ).toBeVisible();
@@ -270,20 +363,25 @@ test('отгружает две фасовки, списывает, показы
   const product = page.getByRole('heading', { name: /^Проведено: Г-/ });
   await expect(product).toBeVisible();
   const secondProduct = 'Тестовая продукция';
+  await seedWorkflow(page, 'pack');
+  const available = (
+    await (await page.request.get('/api/v1/batches?kind=PRODUCT')).json()
+  ).items.find((x: { name: string }) => x.name === secondProduct).quantity;
+  const expected = (grams: number) =>
+    ((Math.round(Number(available) * 1000) - grams) / 1000).toLocaleString(
+      'ru-RU',
+    ) + ' кг';
 
   await section(page, 'Отгрузки');
   let batches = 0;
   page.on('request', (request) => {
     const url = new URL(request.url());
-    if (url.pathname === '/api/v1/skus') batches++;
+    if (url.pathname === '/api/v1/packed-stock') batches++;
   });
   await page.getByRole('link', { name: 'Новая отгрузка' }).click();
   await page
     .getByRole('combobox', { name: 'Покупатель', exact: true })
     .selectOption({ label: 'Тестовый получатель' });
-  await page
-    .getByRole('combobox', { name: 'Сушёная продукция 1' })
-    .selectOption({ label: secondProduct });
   await page
     .getByRole('combobox', { name: 'Товар 1', exact: true })
     .selectOption(
@@ -293,9 +391,6 @@ test('отгружает две фасовки, списывает, показы
     );
   await page.getByLabel('Количество пачек 1').fill('1');
   await page.getByRole('button', { name: 'Добавить товар' }).click();
-  await page
-    .getByRole('combobox', { name: 'Сушёная продукция 2' })
-    .selectOption({ label: secondProduct });
   const second = page.getByRole('combobox', {
     name: 'Товар 2',
     exact: true,
@@ -312,15 +407,13 @@ test('отгружает две фасовки, списывает, показы
   const secondId = await second.inputValue();
   await page.getByLabel('Количество пачек 2').fill('10');
   await expect(page.getByText('Итого 1,05 кг')).toBeVisible();
-  await expect(page.getByText(/останется 2,075 кг/)).toBeVisible();
+  await expect(page.getByText(/В наличии: 10 пач/)).toBeVisible();
   await page.getByRole('button', { name: 'Проверить данные' }).click();
   await page.getByRole('button', { name: 'Провести', exact: true }).click();
   await expect(
     page.getByRole('heading', { name: /^Проведено: О-/ }),
   ).toBeVisible();
-  await expect(
-    page.getByText(`${secondProduct}: остаток 2,075 кг`),
-  ).toBeVisible();
+  await expect(page.getByText(/00100: остаток 0 пач/)).toBeVisible();
 
   await section(page, 'Списания');
   await page.getByRole('link', { name: 'Новое списание' }).click();
@@ -382,7 +475,9 @@ test('отгружает две фасовки, списывает, показы
   await page.getByLabel('Причина корректировки').fill('Повторное взвешивание');
   await page.getByRole('button', { name: 'Проверить данные' }).click();
   await expect(
-    page.getByText(/Было:.*0,25 кг.*Стало:.*0,2 кг.*1,875 кг/s),
+    page
+      .getByText(/Было:.*0,25 кг.*Стало:.*0,2 кг/s)
+      .filter({ hasText: expected(200) }),
   ).toBeVisible();
   await page.getByRole('button', { name: 'Сохранить изменения' }).click();
   await expect(
@@ -398,7 +493,9 @@ test('отгружает две фасовки, списывает, показы
   await page.getByLabel('Причина отмены').fill('Повторный документ');
   await page.getByRole('button', { name: 'Проверить данные' }).click();
   await expect(
-    page.getByText(/Остатки после подтверждения.*2,075 кг/s),
+    page
+      .getByText(/Остатки после подтверждения/s)
+      .filter({ hasText: expected(0) }),
   ).toBeVisible();
   await page.getByRole('button', { name: 'Подтвердить отмену' }).click();
   await expect(
@@ -436,6 +533,7 @@ test('показывает кабинеты по ролям и сохраняе�
   await expect(
     page.getByRole('link', { name: 'Приём сырья', exact: true }),
   ).toBeVisible();
+  await seedWorkflow(page, 'ship');
   if (process.env.CAPTURE_REDESIGN === '1') {
     await expect(
       page.getByRole('table', { name: 'Последние операции' }),
@@ -506,7 +604,7 @@ test('показывает кабинеты по ролям и сохраняе�
           .click();
         await expect(
           target.getByRole('checkbox', { checked: true }),
-        ).toHaveCount(5);
+        ).toHaveCount(7);
         await target
           .getByRole('button', { name: 'Сформировать отчёт' })
           .click();
@@ -694,8 +792,12 @@ test('статус доставки и восстановление чернов
 }) => {
   await page.setViewportSize({ width: 1280, height: 850 });
   await loginForDraft(page);
+  const shipped = await seedWorkflow(page, 'ship');
   await page.goto('/shipments');
   await page.getByRole('searchbox').fill('0050');
+  await expect(
+    page.getByRole('button', { name: new RegExp(shipped) }),
+  ).toBeVisible();
   await page.getByRole('button', { name: /^О-/ }).first().click();
   await expect(page.getByText('Итого 1,05 кг')).toBeVisible();
   const confirm = page.getByRole('button', { name: 'Подтвердить доставку' });
@@ -712,9 +814,6 @@ test('статус доставки и восстановление чернов
   await page
     .getByRole('combobox', { name: 'Покупатель' })
     .selectOption({ label: 'Тестовый получатель' });
-  await page
-    .getByRole('combobox', { name: 'Сушёная продукция 1' })
-    .selectOption({ label: 'Тестовая продукция' });
   const sku = page.getByRole('combobox', { name: 'Товар 1' });
   const id = await sku
     .getByRole('option', { name: /0050 ·/ })
@@ -737,6 +836,59 @@ test('статус доставки и восстановление чернов
   await expect(
     page.getByRole('heading', { name: 'Подтвердите проведение' }),
   ).toBeVisible();
+  // Снимок реального черновика до перехода на склад готовых пачек.
+  await page.goto('/shipments');
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve, reject) => {
+        const request = indexedDB.open('bobik-drafts');
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => {
+          const db = request.result;
+          const tx = db.transaction('drafts', 'readwrite');
+          const cursor = tx
+            .objectStore('drafts')
+            .index('[userId+mode]')
+            .openCursor();
+          let found = false;
+          cursor.onsuccess = () => {
+            const row = cursor.result;
+            if (!row) return;
+            if (row.value.mode === 'shipments') {
+              found = true;
+              row.update({
+                ...row.value,
+                fields: row.value.fields.filter(
+                  ([name]: [string, string]) => name !== 'shipmentV12',
+                ),
+              });
+            }
+            row.continue();
+          };
+          tx.onabort = () => reject(tx.error);
+          tx.oncomplete = () => {
+            db.close();
+            if (found) resolve();
+            else reject(new Error('Нет черновика'));
+          };
+        };
+      }),
+  );
+  await page.goto('/shipments/new');
+  await expect(
+    page.getByRole('heading', { name: 'Черновик прежней версии' }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Проверить данные' }),
+  ).toHaveCount(0);
+  await page.getByRole('button', { name: 'Открыть для проверки' }).click();
+  await expect(
+    page
+      .getByRole('combobox', { name: 'Покупатель' })
+      .locator('option:checked'),
+  ).toHaveText('Тестовый получатель');
+  await expect(sku).toHaveValue('');
+  await expect(page.getByLabel('Количество пачек 1')).toHaveValue('');
 });
 test('администратор снимает доставку с причиной на телефоне', async ({
   page,
@@ -746,8 +898,10 @@ test('администратор снимает доставку с причин
   await page.getByLabel('Логин').fill(administrator.login);
   await page.getByLabel('Пароль', { exact: true }).fill(administrator.password);
   await page.getByRole('button', { name: 'Войти' }).click();
+  await expect(page.getByRole('navigation')).toBeVisible();
+  const delivered = await seedWorkflow(page, 'delivered');
   await section(page, 'Отгрузки');
-  await page.getByRole('button', { name: /^О-/ }).first().click();
+  await page.getByRole('button', { name: new RegExp(delivered) }).click();
   const undo = page.getByRole('button', {
     name: 'Снять подтверждение доставки',
   });
@@ -772,14 +926,15 @@ test('поиск партии и восстановление черновико
 }) => {
   await page.setViewportSize({ width: 1280, height: 850 });
   await loginForDraft(page);
+  const fixture = await seedWorkflow(page, 'raw');
   await page.goto('/raw-batches');
-  await page.getByRole('searchbox').fill('С-308');
+  await page.getByRole('searchbox').fill(fixture.balances[0].number);
   const group = page
     .locator('.records summary')
     .filter({ hasText: 'Тестовое сырьё' });
-  await expect(group).toContainText('10,322 кг');
+  await expect(group).toContainText(/кг/);
   await group.click();
-  await expect(page.getByRole('link', { name: /С-308/ })).toBeVisible();
+  await expect(page.getByRole('link', { name: /С-Черновик/ })).toBeVisible();
   let writes = 0;
   page.on('request', (request) => {
     if (
@@ -796,11 +951,11 @@ test('поиск партии и восстановление черновико
       .selectOption({ label: 'Тестовое сырьё' });
     const picker = page.getByRole('combobox', { name: 'Партия сырья' });
     const id = await picker
-      .getByRole('option', { name: /С-308/ })
+      .getByRole('option', { name: /С-Черновик/ })
       .getAttribute('value');
     await picker.selectOption(id!);
     await expect(page.getByText('Доступно:', { exact: false })).toContainText(
-      '3,001 кг',
+      Number(fixture.balances[0].quantity).toLocaleString('ru-RU') + ' кг',
     );
     await context.setOffline(true);
     await expect(
@@ -835,6 +990,7 @@ test('Фасовка нескольких товаров, офлайн-черн�
   page,
 }) => {
   test.setTimeout(180000);
+  page.setDefaultTimeout(12000);
   const out = process.env.CAPTURE_PACKING;
   const widths = [360, 1280];
   const overflow: string[] = [];
@@ -990,6 +1146,77 @@ test('Фасовка нескольких товаров, офлайн-черн�
   ).toBeVisible();
   await expect(page.getByText('Нарушена герметичность').first()).toBeVisible();
   await snap('04-stock');
+  await page.goto('/shipments/new');
+  await page
+    .getByRole('combobox', { name: 'Покупатель', exact: true })
+    .selectOption({ label: 'Тестовый получатель' });
+  await choose('Товар 1', small);
+  await page.getByLabel('Количество пачек 1').fill('100');
+  await click('Добавить товар');
+  await choose('Товар 2', large);
+  await page.getByLabel('Количество пачек 2').fill('20');
+  await snap('06-ship');
+  await click('Проверить данные');
+  await click('Провести');
+  await success();
+  const doc = (
+    await page.getByRole('heading', { name: /^Проведено: О-/ }).innerText()
+  ).split(': ')[1]!;
+  const shipment = (
+    await (
+      await page.request.get(
+        '/api/v1/shipments?search=' + encodeURIComponent(doc),
+      )
+    ).json()
+  ).items[0];
+  const correction = '/admin/corrections/new?operationId=';
+  await page.goto(correction + shipment.operationId);
+  for (const idx of [1, 2]) {
+    const isSmall =
+      (await page
+        .getByRole('combobox', { name: 'Товар ' + idx, exact: true })
+        .inputValue()) === small;
+    const input = page.getByLabel('Количество пачек ' + idx);
+    await expect(input).toHaveValue(isSmall ? '100' : '20');
+    await input.fill(isSmall ? '90' : '15');
+  }
+  await page.getByLabel('Причина корректировки').fill('Уточнение заказа');
+  await page.context().setOffline(true);
+  await click('Сохранить черновик');
+  await expect(
+    page.getByText('Черновик на устройстве', { exact: true }),
+  ).toBeVisible();
+  await page.context().setOffline(false);
+  await page.reload();
+  await expect(page.getByLabel('Причина корректировки')).toHaveValue(
+    'Уточнение заказа',
+  );
+  await snap('07-fix');
+  await click('Проверить данные');
+  await expect(page.getByText(/Было:.*Стало:/s)).toBeVisible();
+  await snap('08-preview');
+  const response = page.waitForResponse(
+    (r) => r.url().endsWith('/corrections') && r.request().method() === 'POST',
+  );
+  await click('Сохранить изменения');
+  await success();
+  const fixed = await (await response).json();
+  const checkPacks = async (id: string, count: string) => {
+    const stock = await (
+      await page.request.get('/api/v1/packed-stock?skuId=' + id)
+    ).json();
+    expect(stock.items[0].packs).toBe(count);
+  };
+  await checkPacks(small, '105');
+  await checkPacks(large, '85');
+  await page.goto(correction + fixed.replacementOperationId + '&cancel=1');
+  await page.getByLabel('Причина отмены').fill('Возврат заказа');
+  await click('Проверить данные');
+  await click('Подтвердить отмену');
+  await success();
+  await checkPacks(small, '195');
+  await checkPacks(large, '100');
+  await page.goto('/packed-stock');
   await page.getByRole('link', { name: 'Списать брак в кг' }).click();
   await expect(page.getByLabel('Брак сушёной продукции')).toBeChecked();
   await choose('Сушёная продукция', product.id);
@@ -999,5 +1226,15 @@ test('Фасовка нескольких товаров, офлайн-черн�
   await click('Проверить данные');
   await click('Провести');
   await success();
+  await page.goto('/reports');
+  await click('Выбрать все разделы');
+  await click('Сформировать отчёт');
+  await expect(
+    page.getByRole('table', { name: 'Фасовка', exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByText(/Брак продукции при фасовке и отдельных списаниях/),
+  ).toBeVisible();
+  await snap('09-report');
   expect(overflow).toEqual([]);
 });

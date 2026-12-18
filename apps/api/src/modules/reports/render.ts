@@ -62,6 +62,12 @@ async function excel(reports: Report[], combined?: Combined) {
         ]),
       ),
     ]);
+    if (combined.productDefects)
+      sheet.addRow([
+        'Брак продукции',
+        'При фасовке и отдельно',
+        Number(combined.productDefects),
+      ]);
     sheet.getColumn(3).eachCell((cell) => {
       if (typeof cell.value === 'number')
         cell.numFmt = numberFormat(cell.value);
@@ -87,6 +93,7 @@ async function excel(reports: Report[], combined?: Combined) {
           if (label === 'Дата' && /^\d{4}-/.test(value)) return new Date(value);
           if (
             label.endsWith(', кг') ||
+            label === 'Брак, пач.' ||
             label === 'Пачек' ||
             label === 'Фасовка, г'
           )
@@ -177,9 +184,7 @@ async function pdf(reports: Report[], combined?: Combined) {
     },
   });
   const document = printer.createPdfKitDocument({
-    pageSize: reports.some((r) => r.columns.includes('Документ, кг'))
-      ? 'A3'
-      : 'A4',
+    pageSize: reports.some((r) => r.columns.length > 10) ? 'A3' : 'A4',
     pageOrientation: 'landscape',
     pageMargins: [28, 30, 28, 36],
     defaultStyle: { font: 'Roboto', fontSize: 8 },
@@ -191,6 +196,14 @@ async function pdf(reports: Report[], combined?: Combined) {
       ...(combined
         ? [
             { text: 'Сводный отчёт', bold: true, fontSize: 20 },
+            ...(combined.productDefects
+              ? [
+                  {
+                    text: 'Брак продукции · ' + kg(combined.productDefects),
+                    bold: true,
+                  },
+                ]
+              : []),
             {
               text: `${combined.dateFrom} — ${combined.dateTo}`,
               margin: [0, 6, 0, 16] as [number, number, number, number],
@@ -214,9 +227,9 @@ async function pdf(reports: Report[], combined?: Combined) {
               {
                 table: {
                   headerRows: 1,
-                  dontBreakRows: report.columns.includes('Документ, кг'),
+                  dontBreakRows: report.columns.length > 10,
                   widths: report.columns.includes('Документ, кг')
-                    ? [58, 68, 108, 95, '*', 76, 57, 47, 62, 74, 70, 95]
+                    ? [58, 68, 95, 78, '*', 76, 57, 47, 62, 74, 70, 85, 72]
                     : report.columns.map(() => '*'),
                   body: [
                     report.columns.map((text) => ({

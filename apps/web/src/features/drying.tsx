@@ -11,10 +11,12 @@ import {
   DraftText,
   PostingForm,
   ProductionHistory,
+  CorrectionActions,
   weight,
 } from './inventory';
 
 type Load = {
+  operationId: string;
   id: string;
   batchId: string;
   number: string;
@@ -73,6 +75,16 @@ export function Oven({ canPost, admin }: { canPost: boolean; admin: boolean }) {
           { label: 'Вес', cell: (row) => <strong>{kg(row.weight)}</strong> },
           { label: 'Загружено', cell: timestamp },
           { label: 'Сотрудник', cell: (row) => row.actor },
+          ...(admin
+            ? [
+                {
+                  label: 'Действия',
+                  cell: (row: Load) => (
+                    <CorrectionActions id={row.operationId} />
+                  ),
+                },
+              ]
+            : []),
           {
             label: 'Сушка',
             cell: (row) =>

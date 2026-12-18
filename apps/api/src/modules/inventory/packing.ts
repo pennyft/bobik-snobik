@@ -8,10 +8,10 @@ import { formatGrams, MAX_GRAMS } from './domain/ledger.js';
 import { weightInGrams, packingGrams } from '@bobik/shared/weight';
 
 export type PackPosting =
-  | { kind: 'PACKING'; payload: PackingBody & { effectiveDate?: never } }
+  | { kind: 'PACKING'; payload: PackingBody & { effectiveDate?: string } }
   | {
       kind: 'PACK_WRITE_OFF';
-      payload: PackWriteOffBody & { effectiveDate?: never };
+      payload: PackWriteOffBody & { effectiveDate?: string };
     };
 
 type Page = z.infer<typeof pagination>;
@@ -146,11 +146,11 @@ export async function preparePacking(
 
 export async function packedStock(
   db: PrismaClient,
-  q: Page & { skuId?: string },
+  q: Page & { skuId?: string; skuIds?: string },
 ) {
   const needle = { contains: q.search, mode: 'insensitive' as const };
   const where: Prisma.SkuWhereInput = {
-    id: q.skuId,
+    id: q.skuIds ? { in: q.skuIds.split(',') } : q.skuId,
     stock: { balance: { packs: { gt: 0n } } },
     OR: q.search
       ? [{ article: needle }, { name: needle }, { brand: needle }]
@@ -208,7 +208,10 @@ export async function packingHistory(
 ) {
   const needle = { contains: q.search, mode: 'insensitive' as const };
   const where: Prisma.PackDocumentWhereInput = {
-    operation: writeOffsOnly ? { kind: 'PACK_WRITE_OFF' } : undefined,
+    operation: {
+      reversedBy: null,
+      ...(writeOffsOnly ? { kind: 'PACK_WRITE_OFF' as const } : {}),
+    },
     OR: q.search
       ? [
           { number: needle },

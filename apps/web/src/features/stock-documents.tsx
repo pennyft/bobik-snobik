@@ -1,4 +1,5 @@
-import { ProductLines, checkShipment } from './shipment';
+import { ScrapFields } from './packing';
+import { ProductLines, checkShipment, packingData } from './shipment';
 import { weightInGrams } from '@bobik/shared/weight';
 import { mass } from './shipment';
 import { useContext, useEffect, useState } from 'react';
@@ -24,10 +25,20 @@ import {
   weight,
   type Batch,
 } from './inventory';
-import { DraftInput, DraftAccess } from '../lib/drafts';
+import { DraftInput, DraftAccess, readDraft } from '../lib/drafts';
 
-type Kind = 'RECEIPT' | 'PRODUCTION' | 'SHIPMENT' | 'WRITE_OFF';
+type Kind =
+  | 'PACKING'
+  | 'PACK_WRITE_OFF'
+  | 'OVEN_LOAD'
+  | 'RECEIPT'
+  | 'PRODUCTION'
+  | 'SHIPMENT'
+  | 'WRITE_OFF';
 const labels: Record<Kind, string> = {
+  PACKING: 'Фасовка',
+  PACK_WRITE_OFF: 'Брак пачек',
+  OVEN_LOAD: 'Загрузка в печь',
   RECEIPT: 'Приём',
   PRODUCTION: 'Выпуск',
   SHIPMENT: 'Отгрузка',
@@ -53,6 +64,7 @@ type Source = {
 };
 type Stamp = Source & { actor: string; createdAt: string };
 type Shipment = Stamp & {
+  stockModel: 'PACKED' | 'BULK';
   status: 'SHIPPED' | 'DELIVERED';
   delivery: {
     id: string;
@@ -171,73 +183,8 @@ function Reason({
   );
 }
 
-function ShipmentFields() {
-  const path = '/skus';
-  const first = useList<{
-    id: string;
-    article: string;
-    name: string;
-    packGrams: number;
-  }>(path, useContext(DraftAccess)?.online ?? true);
-  const initial = new URLSearchParams(useContext(DraftInput));
-  const saved = initial.getAll('shipmentRow').map(Number);
-  const [rows, setRows] = useState(saved.length ? saved : [0]);
-  const nextRow = Math.max(...saved, ...rows) + 1;
-  return (
-    <>
-      <Directory type="customers" label="Получатель" name="customer" />
-      {rows.map((id, index) => (
-        <fieldset className="form-fields stock-line" key={id}>
-          <legend>Товар {index + 1}</legend>
-          <input type="hidden" name="shipmentRow" value={id} />
-          <Picker
-            path={path}
-            shared={first}
-            title={(item) =>
-              item.article + ' · ' + item.name + ' · ' + item.packGrams + ' г'
-            }
-            label={'Товар ' + (index + 1)}
-            name={'sku-' + id}
-          />
-          <RequiredField label={'Количество пачек ' + (index + 1)}>
-            <input
-              type="number"
-              inputMode="numeric"
-              min={1}
-              step={1}
-              max={2147483647}
-              name={'packs-' + id}
-              required
-              defaultValue={initial.get('packs-' + id) ?? ''}
-            />
-          </RequiredField>
-          {rows.length > 1 && (
-            <button
-              type="button"
-              data-draft-row
-              className="secondary"
-              onClick={() => setRows(rows.filter((row) => row !== id))}
-            >
-              Убрать строку {index + 1}
-            </button>
-          )}
-        </fieldset>
-      ))}
-      <button
-        type="button"
-        data-draft-row
-        className="secondary"
-        disabled={rows.length >= 100}
-        onClick={() => setRows([...rows, nextRow])}
-      >
-        Добавить товар
-      </button>
-    </>
-  );
-}
-
 function DocumentFields({ kind }: { kind: Kind }) {
-  if (kind === 'SHIPMENT') return <ShipmentFields />;
+  if (kind === 'SHIPMENT') return <ProductLines />;
   if (kind === 'WRITE_OFF') return <WriteOffFields />;
   if (kind === 'RECEIPT')
     return (
@@ -303,6 +250,40 @@ function makeDocument(
   effectiveDate?: string,
   snapshot = false,
 ) {
+  if (kind === 'PACKING') {
+    const { summary, body } = packingData(values);
+    return { kind, summary, payload: { ...body, effectiveDate } };
+  }
+  if (kind === 'PACK_WRITE_OFF') {
+    const packs = Number(field(values, 'packs'));
+    const reason = requiredReason(values, 'reason');
+    return {
+      kind,
+      summary:
+        field(values, 'skuLabel') +
+        ' × ' +
+        packs +
+        ' пач. · ' +
+        mass(BigInt(packs) * BigInt(field(values, 'grams'))) +
+        ' · ' +
+        reason,
+      payload: {
+        skuId: field(values, 'sku'),
+        packs,
+        reason,
+        version: field(values, 'version'),
+        effectiveDate,
+      },
+    };
+  }
+  if (kind === 'OVEN_LOAD') {
+    const qty = weight(values, 'weight');
+    return {
+      kind,
+      payload: { batchId: field(values, 'batch'), weight: qty, effectiveDate },
+      summary: field(values, 'batchLabel') + ' · ' + kg(qty),
+    };
+  }
   if (kind === 'SHIPMENT') {
     const ids = values.getAll('shipmentRow');
     const items = ids.map((id) => ({
@@ -310,8 +291,7 @@ function makeDocument(
       packs: Number(field(values, 'packs-' + id)),
       version: field(values, 'version-' + id) || undefined,
     }));
-    if (new Set(items.map((x) => x.skuId)).size !== items.length)
-      throw new Error('Выберите разные товары');
+
     return {
       kind,
       payload: { customerId: field(values, 'customer'), items, effectiveDate },
@@ -360,7 +340,7 @@ function makeDocument(
         reason,
         effectiveDate,
       },
-      summary: `${values.has('isDefect') ? 'Брак сушёной продукции · ' : ''}${field(values, 'batchLabel')} · ${kg(quantity)}. Причина: ${reason}`,
+      summary: `${values.has('isDefect') ? (field(values, 'batchKind') === 'RAW' ? 'Брак сырья · ' : 'Брак сушёной продукции · ') : ''}${field(values, 'batchLabel')} · ${kg(quantity)}. Причина: ${reason}`,
     };
   }
   const batchNumber = field(values, 'batchNumber').trim() || undefined;
@@ -437,18 +417,18 @@ function ExpenseFields({
         )}
       </DraftInput.Provider>
       <Weight />
-      {kind === 'PRODUCT' && !correction && (
-        <label className="check">
-          <input
-            type="checkbox"
-            name="isDefect"
-            defaultChecked={
-              saved ? new URLSearchParams(fields).has('isDefect') : preset
-            }
-          />
-          Брак сушёной продукции
-        </label>
-      )}
+      <label className="check" key={kind}>
+        <input
+          type="checkbox"
+          name="isDefect"
+          defaultChecked={
+            saved
+              ? saved === kind && new URLSearchParams(fields).has('isDefect')
+              : preset && kind === 'PRODUCT'
+          }
+        />
+        {kind === 'RAW' ? 'Брак сырья' : 'Брак сушёной продукции'}
+      </label>
       <Reason />
     </>
   );
@@ -466,7 +446,7 @@ export function ExpenseForm({
       title={kind === 'SHIPMENT' ? 'Новая отгрузка' : 'Новое списание'}
       note={
         kind === 'SHIPMENT'
-          ? 'Отгрузка списывает вес из раздела «Высушено». Уже оприходованные пачки здесь отгружать нельзя. Дата проведения — текущий день по Минску.'
+          ? 'Выберите готовые пачки по названию или артикулу. Дата проведения — текущий день по Минску.'
           : 'Дата проведения — текущий день по Минску.'
       }
       prepare={async (values) => {
@@ -492,7 +472,9 @@ function KindFields() {
           onChange={(event) => setKind(event.target.value as Kind)}
         >
           {Object.entries(labels)
-            .filter(([value]) => value !== 'PRODUCTION')
+            .filter(([value]) =>
+              ['RECEIPT', 'SHIPMENT', 'WRITE_OFF'].includes(value),
+            )
             .map(([name, label]) => (
               <option value={name} key={name}>
                 {label}
@@ -542,6 +524,8 @@ type Line = { batchId: string; weight: string };
 type Original = {
   raw?: { id: string; name: string };
   delivered?: boolean;
+  ovenId?: string;
+  packLines?: { grams: number; quantity: string; available: string }[];
   shipmentLines?: {
     product: string;
     name: string;
@@ -575,7 +559,34 @@ type Original = {
           items: { skuId: string; packs: number }[];
         };
       }
-    | { kind: 'WRITE_OFF'; payload: Line & { reason: string } }
+    | {
+        kind: 'WRITE_OFF';
+        payload: Line & { reason: string; isDefect?: boolean };
+      }
+    | { kind: 'OVEN_LOAD'; payload: { batchId: string; weight: string } }
+    | {
+        kind: 'PACKING';
+        payload: {
+          items: {
+            skuId: string;
+            productTypeId: string;
+            packs: number;
+            badPacks: number;
+            wasteKg: string;
+            version: string;
+          }[];
+          reason?: string;
+        };
+      }
+    | {
+        kind: 'PACK_WRITE_OFF';
+        payload: {
+          skuId: string;
+          packs: number;
+          version: string;
+          reason: string;
+        };
+      }
   );
 };
 function initialFields({
@@ -584,6 +595,7 @@ function initialFields({
   labels,
   batchKind,
   shipmentLines,
+  packLines,
 }: Original) {
   const values = new FormData();
   function select(name: string, id: string) {
@@ -600,6 +612,32 @@ function initialFields({
   if (document.payload.batchNumber)
     values.set('batchNumber', document.payload.batchNumber);
   switch (document.kind) {
+    case 'OVEN_LOAD':
+      select('batch', document.payload.batchId);
+      amount('weight', document.payload.weight);
+      break;
+    case 'PACKING':
+      document.payload.items.forEach((x, j) => {
+        values.append('shipmentRow', String(j));
+        select('sku-' + j, x.skuId);
+        select('product-' + j, x.productTypeId);
+        values.set('grams-' + j, String(packLines![j]!.grams));
+        values.set('quantity-' + j, packLines![j]!.quantity);
+        values.set('version-' + j, x.version);
+        values.set('packs-' + j, String(x.packs));
+        values.set('bad-' + j, String(x.badPacks));
+        amount('waste-' + j, x.wasteKg);
+      });
+      values.set('reason', document.payload.reason ?? '');
+      break;
+    case 'PACK_WRITE_OFF':
+      select('sku', document.payload.skuId);
+      values.set('version', document.payload.version);
+      values.set('quantity', packLines![0]!.available);
+      values.set('grams', String(packLines![0]!.grams));
+      values.set('packs', String(document.payload.packs));
+      values.set('reason', document.payload.reason);
+      break;
     case 'RECEIPT':
       select('material', document.payload.materialTypeId);
       select('supplier', document.payload.supplierId);
@@ -631,6 +669,7 @@ function initialFields({
       });
       break;
     case 'WRITE_OFF':
+      if (document.payload.isDefect) values.set('isDefect', 'on');
       values.set('batchKind', batchKind ?? '');
       select('batch', document.payload.batchId);
       amount('weight', document.payload.weight);
@@ -682,11 +721,20 @@ function DocumentSnapshot({ id }: { id: string }) {
 }
 function EditOriginal({ id, cancel }: { id: string; cancel: boolean }) {
   const intent = useCorrectionIntent();
-  const [recovering] = useState(Boolean(intent?.uncertain));
+  const [recovering, setRecovering] = useState(Boolean(intent?.uncertain));
+  const account = useContext(DraftAccess)?.userId;
   const [source, setSource] = useState<Original>();
   const [error, setError] = useState('');
   useEffect(() => {
     let active = true;
+    if (account)
+      void readDraft(account, 'corrections' + location.search)
+        .then((d) => {
+          if (active && d?.pending) setRecovering(true);
+        })
+        .catch(() => {
+          if (active) setError('Не удалось проверить черновик.');
+        });
     void api<Original>('/admin/operations/' + encodeURIComponent(id))
       .then((data) => {
         if (active) setSource(data);
@@ -697,7 +745,7 @@ function EditOriginal({ id, cancel }: { id: string; cancel: boolean }) {
     return () => {
       active = false;
     };
-  }, [id]);
+  }, [id, account]);
   const title = cancel ? 'Отменить документ' : 'Корректировка операции';
   const confirmLabel = cancel ? 'Подтвердить отмену' : 'Сохранить изменения';
   if (!source) {
@@ -734,8 +782,8 @@ function EditOriginal({ id, cancel }: { id: string; cancel: boolean }) {
   if (source.legacy && !cancel)
     return (
       <p>
-        В старом документе отсутствуют сведения о пачках. Доступна только полная
-        отмена. <Link to="/admin/corrections">К журналу</Link>
+        Документ списывал нефасованную продукцию. Доступна только полная отмена.{' '}
+        <Link to="/admin/corrections">К журналу</Link>
       </p>
     );
   const initial = initialFields(source);
@@ -749,6 +797,10 @@ function EditOriginal({ id, cancel }: { id: string; cancel: boolean }) {
   return (
     <PostingForm
       mode="corrections"
+      initialFields={Array.from(initial, ([name, value]): [string, string] => [
+        name,
+        String(value),
+      ])}
       title={title}
       confirmLabel={confirmLabel}
       note={
@@ -778,7 +830,7 @@ function EditOriginal({ id, cancel }: { id: string; cancel: boolean }) {
         };
         const estimated = await api<{
           previewVersion: string;
-          balances: { number: string; quantity: string }[];
+          balances: { number: string; quantity: string; packs?: string }[];
         }>('/corrections/preview', 'POST', body);
         return {
           body: { ...body, previewVersion: estimated.previewVersion },
@@ -797,6 +849,7 @@ function EditOriginal({ id, cancel }: { id: string; cancel: boolean }) {
                   ? 'Новая партия'
                   : row.number) +
                 ' — ' +
+                (row.packs !== undefined ? row.packs + ' пач. · ' : '') +
                 kg(row.quantity),
             ),
           ].join('\n'),
@@ -813,39 +866,77 @@ function EditOriginal({ id, cancel }: { id: string; cancel: boolean }) {
               значения.
             </p>
           )}
-          <DraftInput.Provider
-            value={Array.from(initial, ([name, value]): [string, string] => [
-              name,
-              String(value),
-            ])}
-          >
-            {kind === 'SHIPMENT' ? (
-              <ProductLines correction />
-            ) : kind === 'PRODUCTION' ? (
-              <>
-                <RawSelection production correction />
-                <Weight label="Расход сырья, кг" />
-                <Weight label="Вес выпуска, кг" name="output" />
-                <BatchNumber manual />
-              </>
-            ) : kind === 'WRITE_OFF' ? (
-              <ExpenseFields correction />
-            ) : (
-              <DocumentFields kind={kind} />
-            )}
-          </DraftInput.Provider>
+          {kind === 'PACKING' ? (
+            <ProductLines packing correction />
+          ) : kind === 'PACK_WRITE_OFF' ? (
+            <ScrapFields />
+          ) : kind === 'OVEN_LOAD' ? (
+            <>
+              <RawSelection correction />
+              <Weight />
+            </>
+          ) : kind === 'PRODUCTION' && source.ovenId ? (
+            <>
+              <p>
+                {source.labels[source.ovenId]} ·{' '}
+                {kg(field(initial, 'weight').replace(',', '.'))}
+              </p>
+              <input type="hidden" name="batch" value={source.ovenId} />
+              <input
+                type="hidden"
+                name="batchLabel"
+                value={source.labels[source.ovenId]}
+              />
+              <input
+                type="hidden"
+                name="product"
+                value={field(initial, 'product')}
+              />
+              <input
+                type="hidden"
+                name="productLabel"
+                value={field(initial, 'productLabel')}
+              />
+              <input
+                type="hidden"
+                name="weight"
+                value={field(initial, 'weight')}
+              />
+              <Weight label="Вес выпуска, кг" name="output" />
+              <BatchNumber manual />
+            </>
+          ) : kind === 'SHIPMENT' ? (
+            <ProductLines correction />
+          ) : kind === 'PRODUCTION' ? (
+            <>
+              <RawSelection production correction />
+              <Weight label="Расход сырья, кг" />
+              <Weight label="Вес выпуска, кг" name="output" />
+              <BatchNumber manual />
+            </>
+          ) : kind === 'WRITE_OFF' ? (
+            <ExpenseFields correction />
+          ) : (
+            <DocumentFields kind={kind} />
+          )}
         </>
       )}
-      <label>
-        {cancel ? 'Дата отмены' : 'Хозяйственная дата'}
-        <input
-          name="date"
-          type="date"
-          defaultValue={effectiveDate}
-          min={cancel ? effectiveDate : undefined}
-          required
-        />
-      </label>
+      <DraftInput.Consumer>
+        {(fields) => (
+          <label>
+            {cancel ? 'Дата отмены' : 'Хозяйственная дата'}
+            <input
+              name="date"
+              type="date"
+              defaultValue={
+                new URLSearchParams(fields).get('date') ?? effectiveDate
+              }
+              min={cancel ? effectiveDate : undefined}
+              required
+            />
+          </label>
+        )}
+      </DraftInput.Consumer>
       <Reason
         label={cancel ? 'Причина отмены' : 'Причина корректировки'}
         name="correctionReason"
@@ -969,7 +1060,13 @@ function ShipmentRows({ admin, path }: { admin: boolean; path: string }) {
           <ul className="table-lines">
             {row.items.map((item) => (
               <li key={item.id}>
-                <Link to={'/product-batches/' + item.batchId}>
+                <Link
+                  to={
+                    row.stockModel === 'PACKED'
+                      ? '/packed-stock'
+                      : '/product-batches/' + item.batchId
+                  }
+                >
                   {item.productSnapshot ?? item.batchSnapshot}
                 </Link>
                 {item.skuName && (
@@ -983,6 +1080,11 @@ function ShipmentRows({ admin, path }: { admin: boolean; path: string }) {
               </li>
             ))}
           </ul>
+          <p>
+            {row.stockModel === 'PACKED'
+              ? 'Готовые пачки'
+              : 'Архивная отгрузка · списана сушёная масса'}
+          </p>
           <h3>Итого {shipmentWeight(row)}</h3>
           <h3>История доставки</h3>
           <p>
@@ -1149,9 +1251,13 @@ function WriteOffRows({ admin, path }: { admin: boolean; path: string }) {
               <>
                 <strong>{row.number}</strong>
                 {row.isDefect && (
-                  <small className="cell-note">Брак сушёной продукции</small>
+                  <small className="cell-note">
+                    {row.kind === 'RAW'
+                      ? 'Брак сырья'
+                      : 'Брак сушёной продукции'}
+                  </small>
                 )}
-                {admin && !row.isDefect && !row.reversedBy && (
+                {admin && !row.reversedBy && (
                   <CorrectionActions id={row.operationId} />
                 )}
                 {row.reversedBy && (
@@ -1216,10 +1322,7 @@ export function Corrections() {
       )}
       {params.has('operationId') &&
         list.result?.items
-          .filter(
-            (row) =>
-              !row.correction && !row.drying && !row.packing && !row.isDefect,
-          )
+          .filter((row) => !row.correction)
           .map((row) => (
             <DocumentSnapshot key={row.operationId} id={row.operationId} />
           ))}
@@ -1266,12 +1369,6 @@ export function Corrections() {
                     )}
                   </div>
                 </>
-              ) : row.packing ? (
-                <Link to="/packed-stock">Готовая продукция</Link>
-              ) : row.isDefect ? (
-                <Link to="/write-offs">Брак продукции</Link>
-              ) : row.drying ? (
-                <Link to="/production">В печи и история</Link>
               ) : row.reversedBy ? (
                 '—'
               ) : (

@@ -508,14 +508,9 @@ function History({ batchId, admin }: { batchId: string; admin: boolean }) {
                 {row.number}
                 {row.reason && ` · Причина: ${row.reason}`}
                 {row.reversedBy && ` · Сторнировано: ${row.reversedBy}`}
-                {admin &&
-                  !row.drying &&
-                  !row.packing &&
-                  !row.isDefect &&
-                  !row.reversedBy &&
-                  row.kind !== 'CORRECTION' && (
-                    <CorrectionActions id={row.operationId} />
-                  )}
+                {admin && !row.reversedBy && row.kind !== 'CORRECTION' && (
+                  <CorrectionActions id={row.operationId} />
+                )}
               </div>
             ),
           },
@@ -603,7 +598,7 @@ function Runs({ filter, admin }: { filter: URLSearchParams; admin: boolean }) {
                     )}
                   </small>
                 )}
-                {admin && !row.ovenId && !row.reversedBy && (
+                {admin && !row.reversedBy && (
                   <CorrectionActions id={row.operationId} />
                 )}
               </>
@@ -810,6 +805,7 @@ export function useCorrectionIntent() {
   return state?.intent?.mode === 'corrections' ? state.intent : undefined;
 }
 export function PostingForm({
+  initialFields,
   confirmLabel = 'Провести',
   mode,
   title,
@@ -817,6 +813,7 @@ export function PostingForm({
   children,
   prepare,
 }: {
+  initialFields?: DraftFields;
   confirmLabel?: string;
   mode: PostingMode;
   title: string;
@@ -832,10 +829,8 @@ export function PostingForm({
   const [busy, setBusy] = useState(false);
   const account = useContext(DraftAccess);
   const online = account?.online ?? false;
-  const userId =
-    mode === 'admin/operations' || mode === 'corrections'
-      ? undefined
-      : account?.userId;
+  const userId = mode === 'admin/operations' ? undefined : account?.userId;
+  const draftMode = mode === 'corrections' ? mode + location.search : mode;
   const [draft, setDraft] = useState<Draft>();
   const [legacy, setLegacy] = useState(false);
   const [ready, setReady] = useState(false);
@@ -859,7 +854,7 @@ export function PostingForm({
   useEffect(() => {
     if (!userId) return;
     let active = true;
-    void readDraft(userId, mode)
+    void readDraft(userId, draftMode)
       .then((value) => {
         if (!active || !value) return;
         writer.current = new DraftWriter(value);
@@ -870,7 +865,7 @@ export function PostingForm({
           ((mode === 'production' && !saved.has('ovenV12')) ||
             (['write-offs', 'receipts'].includes(mode) &&
               !saved.has('stockV11')) ||
-            (mode === 'shipments' && !saved.has('shipmentV11'))) &&
+            (mode === 'shipments' && !saved.has('shipmentV12'))) &&
           !value.pending
         )
           setLegacy(true);
@@ -890,7 +885,7 @@ export function PostingForm({
     return () => {
       active = false;
     };
-  }, [mode, userId, setIntent]);
+  }, [mode, draftMode, userId, setIntent]);
   async function store(
     form?: HTMLFormElement,
     state: Draft['state'] = 'draft',
@@ -901,7 +896,7 @@ export function PostingForm({
     try {
       await writer.current.save(
         userId,
-        mode,
+        draftMode,
         fields.current,
         state,
         pending && { ...pending, uncertain: true },
@@ -930,7 +925,7 @@ export function PostingForm({
           {mode === 'production'
             ? 'Выпуск теперь выполняется через печь. Перенесите в загрузку только вес сырья. Данные о выходе укажите после сушки.'
             : mode === 'shipments'
-              ? 'Повторно выберите продукцию, товары и количество пачек.'
+              ? 'Отгрузка теперь доступна только из готовых пачек. Перенесите покупателя и заново выберите товары и количество.'
               : 'После открытия выберите вид сырья и партию или продукцию заново.'}{' '}
           Сохранение заменит старый черновик.
         </p>
@@ -1021,7 +1016,7 @@ export function PostingForm({
             ((mode === 'production' &&
               !new URLSearchParams(draft.fields).has('ovenV12')) ||
               (mode === 'shipments' &&
-                !new URLSearchParams(draft.fields).has('shipmentV11')))
+                !new URLSearchParams(draft.fields).has('shipmentV12')))
           ) {
             setIntent();
             setLegacy(true);
@@ -1134,7 +1129,7 @@ export function PostingForm({
           }}
         >
           <DraftAccess.Provider value={userId && account ? account : null}>
-            <DraftInput.Provider value={draft?.fields ?? []}>
+            <DraftInput.Provider value={draft?.fields ?? initialFields ?? []}>
               <ActionForm
                 label="Проверить данные"
                 cancelTo={journalUrl[mode]}

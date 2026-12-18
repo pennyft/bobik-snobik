@@ -5,7 +5,9 @@ import { businessDay } from '../inventory/service.js';
 
 export const combinedSections = [
   'receipts',
+  'oven',
   'production',
+  'packing',
   'shipments',
   'write-offs',
   'balances',
@@ -27,7 +29,7 @@ export const reportQuery = z
     customerId: z.uuid().optional(),
     actorId: z.uuid().optional(),
     action: z.string().trim().max(80).optional(),
-    kind: z.enum(['RAW', 'PRODUCT']).optional(),
+    kind: z.enum(['RAW', 'PRODUCT', 'OVEN', 'PACKED']).optional(),
     page: z.coerce.number().int().min(1).max(100000).default(1),
     pageSize: z.coerce.number().int().min(1).max(100).default(25),
   })
@@ -40,7 +42,7 @@ export const combinedQuery = z
   .strictObject({
     sections: z
       .string()
-      .max(60)
+      .max(100)
       .refine((value) => {
         const sections = value.split(',');
         return (
@@ -64,7 +66,7 @@ type CombinedFilter = z.infer<typeof combinedQuery>;
 type SectionFilter = Filter &
   Pick<CombinedFilter, 'productTypeId' | 'supplierId'>;
 const exportLimit = 10000;
-const kindName = Prisma.sql`CASE WHEN b.kind='RAW' THEN 'Сырьё' WHEN b.kind='OVEN' THEN 'В печи' ELSE 'Продукция' END`;
+const kindName = Prisma.sql`CASE WHEN b.kind='RAW' THEN 'Сырьё' WHEN b.kind='OVEN' THEN 'В печи' WHEN b.kind='PACKED' THEN 'Готовая продукция' ELSE 'Продукция' END`;
 const doc = Prisma.sql`coalesce(r.batch_snapshot, p.number, s.number, w.number, c.number, packing.number, CASE WHEN o.kind='OVEN_LOAD' THEN b.number END)`;
 const joins = Prisma.sql`LEFT JOIN receipts r ON r.operation_id=o.id LEFT JOIN production_runs p ON p.operation_id=o.id
  LEFT JOIN shipments s ON s.operation_id=o.id LEFT JOIN write_offs w ON w.operation_id=o.id
@@ -76,23 +78,21 @@ function selection(type: DataType, q: SectionFilter, until: string) {
   const kind = q.kind
     ? Prisma.sql`AND b.kind=${q.kind}::"BatchKind"`
     : Prisma.empty;
-  const product = q.productTypeId
-    ? Prisma.sql`AND b.product_type_id=${q.productTypeId}::uuid`
-    : Prisma.empty;
   const from = q.dateFrom
     ? Prisma.sql`AND m.effective_date >= ${q.dateFrom}::date`
     : Prisma.empty;
   if (type === 'balances') {
     const balances = Prisma.sql`SELECT b.id::text AS id,b.material_type_id AS material,CASE WHEN b.kind IN ('RAW','OVEN') THEN b.number END AS batch,
-    ${kindName} AS category,coalesce(l.material_snapshot,first_receipt.material_snapshot,first_output.product_snapshot,mt.name,pt.name) AS name,
+    ${kindName} AS category,last_pack.article, last_pack.pack_grams AS grams, sum(m.delta_packs)::text AS packs,coalesce(last_pack.sku_name,l.material_snapshot,first_receipt.material_snapshot,first_output.product_snapshot,mt.name,pt.name) AS name,
     sum(m.delta) AS amount FROM stock_movements m JOIN batches b ON b.id=m.batch_id
     LEFT JOIN oven_loads l ON l.oven_id=b.id
+    LEFT JOIN LATERAL (SELECT t.sku_name,t.article,t.pack_grams,t.product_id FROM pack_lines t JOIN operations o ON o.id=t.operation_id WHERE t.batch_id=b.id AND o.effective_date<=${until}::date ORDER BY o.effective_date DESC,o.created_at DESC,o.id LIMIT 1) last_pack ON b.kind='PACKED'
     LEFT JOIN LATERAL (SELECT material_snapshot FROM receipts t JOIN operations o ON t.operation_id=o.id WHERE t.batch_id=b.id AND o.effective_date<=${until}::date ORDER BY o.effective_date,o.created_at,o.id LIMIT 1) first_receipt ON true
     LEFT JOIN LATERAL (SELECT product_snapshot FROM production_outputs t JOIN operations o ON t.run_id=o.id WHERE t.batch_id=b.id AND o.effective_date<=${until}::date ORDER BY o.effective_date,o.created_at,o.id LIMIT 1) first_output ON true
     LEFT JOIN material_types mt ON mt.id=b.material_type_id LEFT JOIN product_types pt ON pt.id=b.product_type_id
-    WHERE b.kind<>'PACKED' AND m.effective_date <= ${until}::date ${batch} ${kind} ${product} GROUP BY b.id,mt.name,pt.name,first_receipt.material_snapshot,first_output.product_snapshot,l.material_snapshot HAVING b.kind<>'OVEN' OR sum(m.delta)>0`;
+    WHERE m.effective_date <= ${until}::date ${batch} ${kind} ${q.productTypeId ? Prisma.sql`AND coalesce(b.product_type_id,last_pack.product_id)=${q.productTypeId}::uuid` : Prisma.empty} GROUP BY last_pack.article,last_pack.sku_name,last_pack.pack_grams,b.id,mt.name,pt.name,first_receipt.material_snapshot,first_output.product_snapshot,l.material_snapshot HAVING b.kind NOT IN ('PACKED','OVEN') OR sum(m.delta)>0`;
     if (q.detail || q.batchId) return balances;
-    return Prisma.sql`SELECT coalesce(material::text,id) AS id, NULL::text AS batch,category,min(name) AS name,sum(amount) AS amount FROM (${balances}) t GROUP BY coalesce(material::text,id),category`;
+    return Prisma.sql`SELECT coalesce(material::text,id) AS id, min(batch) FILTER(WHERE category='В печи') AS batch,category,min(name) AS name,min(article) AS article,min(grams) AS grams,min(packs) AS packs,sum(amount) AS amount FROM (${balances}) t GROUP BY coalesce(material::text,id),category`;
   }
   if (type === 'audit')
     return Prisma.sql`SELECT a.id::text AS id,
@@ -116,11 +116,26 @@ function selection(type: DataType, q: SectionFilter, until: string) {
     ${common} LEFT JOIN receipts original ON original.operation_id=c.original_operation_id
     WHERE r.operation_id IS NOT NULL AND ${current} AND ${dateFilter}
     ${q.supplierId ? Prisma.sql`AND coalesce(r.supplier_id,original.supplier_id)=${q.supplierId}::uuid` : Prisma.empty}`;
+  if (type === 'oven')
+    return Prisma.sql`SELECT l.operation_id::text AS id,o.effective_date::text AS date,o.created_at AS ordering,b.number AS batch,l.material_snapshot AS name,u.display_name AS actor,l.weight AS amount,
+ CASE WHEN EXISTS(SELECT 1 FROM production_runs p JOIN operations finish ON finish.id=p.operation_id WHERE p.oven_id=l.oven_id AND finish.effective_date<=${until}::date AND NOT EXISTS(SELECT FROM corrections c WHERE c.original_operation_id=finish.id)) THEN 'Сушка завершена' ELSE 'В печи' END AS category
+ FROM oven_loads l JOIN operations o ON o.id=l.operation_id JOIN users u ON u.id=o.actor_id JOIN batches b ON b.id=l.batch_id
+ WHERE ${current} AND o.effective_date<=${until}::date ${q.dateFrom ? Prisma.sql`AND o.effective_date>=${q.dateFrom}::date` : Prisma.empty} ${batch}
+ ${q.productTypeId ? Prisma.sql`AND EXISTS(SELECT FROM production_runs p JOIN production_outputs po ON po.run_id=p.operation_id WHERE p.oven_id=l.oven_id AND po.batch_id=${q.productTypeId}::uuid AND NOT EXISTS(SELECT FROM corrections c WHERE c.original_operation_id=p.operation_id))` : Prisma.empty}`;
+  if (type === 'packing')
+    return Prisma.sql`SELECT m.id::text AS id, m.effective_date::text AS date, m.created_at AS ordering,packing.number AS document,u.display_name AS actor,
+ line.product_snapshot AS product,line.sku_name AS name,line.article,line.pack_grams AS grams,line.good_packs AS packs,m.delta AS amount,line.bad_packs AS rejected,
+ line.bad_packs::numeric*line.pack_grams/1000 AS loss,line.waste_kg AS waste,m.delta+line.bad_packs::numeric*line.pack_grams/1000+line.waste_kg AS used,packing.reason AS detail
+ ${common} JOIN pack_lines line ON line.operation_id=o.id AND line.batch_id=m.batch_id
+ WHERE o.kind='PACKING' AND ${current} AND ${range}
+ ${q.batchId ? Prisma.sql`AND line.product_id=${q.batchId}::uuid` : Prisma.empty}
+ ${q.productTypeId ? Prisma.sql`AND line.product_id=${q.productTypeId}::uuid` : Prisma.empty}`;
   if (type === 'production')
     return Prisma.sql`SELECT m.id::text AS id, m.effective_date::text AS date, coalesce(output.batch_snapshot,b.number) AS batch,
     coalesce(l.material_snapshot,raw.material_snapshot, output.product_snapshot) AS name,
     CASE WHEN b.kind IN ('RAW','OVEN') THEN 'Расход сырья' ELSE 'Выпуск продукции' END AS category,
     ${doc} AS document,o.kind::text AS action,u.display_name AS actor,
+    CASE WHEN b.kind='PRODUCT' AND l.oven_id IS NOT NULL THEN l.weight-m.delta END AS dryingloss,
     CASE WHEN b.kind IN ('RAW','OVEN') THEN -m.delta ELSE m.delta END AS amount,m.created_at AS ordering
     ${common} LEFT JOIN production_runs original ON original.operation_id=c.original_operation_id
     LEFT JOIN oven_loads l ON l.oven_id=p.oven_id
@@ -145,23 +160,29 @@ function selection(type: DataType, q: SectionFilter, until: string) {
     return Prisma.sql`SELECT m.id::text AS id, m.effective_date::text AS date,
     CASE WHEN b.kind='OVEN' THEN 'В печи · '||b.number WHEN b.kind='RAW' THEN b.number ELSE coalesce(pt.name,b.number) END AS batch, ${doc} AS document, o.kind::text AS action, u.display_name AS actor,
     coalesce(c.reason,w.reason,'') AS detail, m.delta AS amount,m.created_at AS ordering
-    ${common} LEFT JOIN product_types pt ON pt.id=b.product_type_id WHERE b.kind<>'PACKED' AND ${dateFilter}`;
+    ${common} LEFT JOIN product_types pt ON pt.id=b.product_type_id WHERE ${dateFilter}`;
   if (type === 'shipments')
     return Prisma.sql`SELECT item.id::text AS id, o.effective_date::text AS date,s.number AS document,u.display_name AS actor,
-    s.customer_snapshot AS recipient,s.customer_id AS recipient_id,item.product_snapshot AS product,item.sku_name AS name,item.article,
+    CASE WHEN s.stock_model='BULK' THEN 'Высушено (архив)' ELSE 'Готовая продукция' END AS model,s.customer_snapshot AS recipient,s.customer_id AS recipient_id,item.product_snapshot AS product,item.sku_name AS name,item.article,
     item.pack_grams AS grams,item.packs,item.weight AS amount,CASE WHEN s.status='DELIVERED' THEN 'Доставлено' ELSE 'Отгружено' END AS status,
     CASE WHEN row_number() OVER(PARTITION BY s.operation_id ORDER BY item.id)=1 THEN (SELECT sum(all_items.weight) FROM shipment_items all_items WHERE all_items.shipment_id=s.operation_id) END AS subtotal,o.created_at AS ordering
     FROM shipments s JOIN operations o ON o.id=s.operation_id JOIN users u ON u.id=o.actor_id JOIN shipment_items item ON item.shipment_id=s.operation_id JOIN batches b ON b.id=item.batch_id
-    WHERE ${current} AND o.effective_date<=${until}::date ${q.dateFrom ? Prisma.sql`AND o.effective_date>=${q.dateFrom}::date` : Prisma.empty} ${batch} ${kind} ${product}
+    WHERE ${current} AND o.effective_date<=${until}::date ${q.dateFrom ? Prisma.sql`AND o.effective_date>=${q.dateFrom}::date` : Prisma.empty} ${q.batchId ? Prisma.sql`AND (b.id=${q.batchId}::uuid OR item.stock_product_id=${q.batchId}::uuid)` : Prisma.empty} ${kind} ${q.productTypeId ? Prisma.sql`AND coalesce(item.stock_product_id,b.product_type_id)=${q.productTypeId}::uuid` : Prisma.empty}
     ${q.customerId ? Prisma.sql`AND s.customer_id=${q.customerId}::uuid` : Prisma.empty}`;
-  return Prisma.sql`SELECT m.id::text AS id,m.effective_date::text AS date,w.batch_snapshot AS batch,${kindName} AS category,
-    ${doc} AS document,o.kind::text AS action,u.display_name AS actor,coalesce(c.reason,w.reason) AS detail,-m.delta AS amount,m.created_at AS ordering
-    ${common} LEFT JOIN write_offs original ON original.operation_id=c.original_operation_id
-    WHERE w.operation_id IS NOT NULL AND ${current} AND ${dateFilter} ${product}`;
+  return Prisma.sql`SELECT m.id::text AS id,m.effective_date::text AS date,coalesce(w.batch_snapshot,line.sku_name) AS batch,CASE WHEN w.is_defect AND b.kind='RAW' THEN 'Брак сырья' WHEN w.is_defect THEN 'Брак без упаковки' WHEN line.sku_id IS NOT NULL THEN 'Брак готовых пачек' ELSE ${kindName} END AS category,line.article,line.pack_grams AS grams,line.bad_packs AS packs,
+    ${doc} AS document,o.kind::text AS action,u.display_name AS actor,coalesce(packing.reason,w.reason) AS detail,-m.delta AS amount,m.created_at AS ordering
+    ${common} LEFT JOIN pack_lines line ON line.operation_id=o.id AND line.batch_id=b.id
+    WHERE (w.operation_id IS NOT NULL OR o.kind='PACK_WRITE_OFF') AND ${current} AND ${dateFilter} ${q.productTypeId ? Prisma.sql`AND coalesce(line.product_id,b.product_type_id)=${q.productTypeId}::uuid` : Prisma.empty}`;
 }
 
 const titles: Record<string, string> = {
   date: 'Дата',
+  model: 'Склад расхода',
+  rejected: 'Брак, пач.',
+  loss: 'Брак пачек, кг',
+  waste: 'Без упаковки, кг',
+  used: 'Расход, кг',
+  dryingloss: 'Потеря при сушке, кг',
   batch: 'Партия',
   category: 'Тип партии',
   name: 'Наименование',
@@ -201,6 +222,23 @@ const fields: Record<DataType, string[]> = {
     'actor',
     'amount',
   ],
+  oven: ['date', 'batch', 'name', 'category', 'actor', 'amount'],
+  packing: [
+    'date',
+    'document',
+    'actor',
+    'product',
+    'name',
+    'article',
+    'grams',
+    'packs',
+    'amount',
+    'rejected',
+    'loss',
+    'waste',
+    'used',
+    'detail',
+  ],
   production: [
     'date',
     'document',
@@ -211,7 +249,15 @@ const fields: Record<DataType, string[]> = {
     'actor',
     'amount',
   ],
-  balances: ['batch', 'category', 'name', 'amount'],
+  balances: [
+    'batch',
+    'category',
+    'name',
+    'amount',
+    'article',
+    'grams',
+    'packs',
+  ],
   'batch-movement': [
     'date',
     'batch',
@@ -234,6 +280,7 @@ const fields: Record<DataType, string[]> = {
     'subtotal',
     'status',
     'actor',
+    'model',
   ],
   'write-offs': [
     'date',
@@ -247,6 +294,8 @@ const fields: Record<DataType, string[]> = {
   audit: ['date', 'actor', 'action', 'entity', 'detail'],
 };
 const reportTitles: Record<DataType, string> = {
+  packing: 'Фасовка',
+  oven: 'Загрузки в печь',
   receipts: 'Приёмка сырья',
   production: 'Производство',
   balances: 'Остатки на дату',
@@ -300,7 +349,27 @@ export function loadCombinedReport(
         sections.push({ ...report, type });
         remaining -= report.total;
       }
-      return { dateFrom: q.dateFrom, dateTo: q.dateTo, sections };
+      const productDefects =
+        selected.includes('packing') && selected.includes('write-offs')
+          ? sections
+              .filter((s) => s.type === 'packing' || s.type === 'write-offs')
+              .flatMap((s) => s.metrics ?? [])
+              .filter((x) =>
+                [
+                  'Брак пачек',
+                  'Брак без упаковки',
+                  'Брак готовых пачек',
+                ].includes(x.name),
+              )
+              .reduce((sum, x) => sum.add(x.weight), new Prisma.Decimal(0))
+              .toFixed(3)
+          : undefined;
+      return {
+        dateFrom: q.dateFrom,
+        dateTo: q.dateTo,
+        sections,
+        productDefects,
+      };
     },
     { isolationLevel: 'RepeatableRead', timeout: 15000 },
   );
@@ -318,13 +387,14 @@ async function readSection(
   const order =
     type === 'balances'
       ? Prisma.sql`category,name,batch,id`
-      : type === 'shipments'
+      : type === 'shipments' || type === 'packing'
         ? Prisma.sql`date,ordering,document,id`
         : type === 'audit'
           ? Prisma.sql`stamp DESC,id`
           : Prisma.sql`date,ordering,id`;
   const split =
     type === 'production' ||
+    type === 'oven' ||
     ((type === 'balances' || type === 'write-offs') &&
       (combined || (!q.kind && !q.batchId)));
   const select =
@@ -332,8 +402,16 @@ async function readSection(
       ? Prisma.sql`SELECT a.*, l.created_at AS stamp FROM (${src}) a JOIN audit_logs l ON l.id::text=a.id`
       : src;
   const [summary] = await tx.$queryRaw<
-    { total: number; amount: Prisma.Decimal | null }[]
+    {
+      total: number;
+      amount: Prisma.Decimal | null;
+      dryingloss?: Prisma.Decimal;
+      loss?: Prisma.Decimal;
+      waste?: Prisma.Decimal;
+      used?: Prisma.Decimal;
+    }[]
   >`SELECT count(*)::int AS total,
+${type === 'packing' ? Prisma.sql`sum(loss) loss,sum(waste) waste,sum(used) used,` : type === 'production' ? Prisma.sql`sum(dryingloss) dryingloss,` : Prisma.empty}
       ${type === 'audit' || split ? Prisma.sql`NULL` : Prisma.sql`sum(amount)`} AS amount FROM (${src}) report`;
   const total = summary?.total ?? 0;
   if (limit !== undefined && total > limit)
@@ -359,15 +437,31 @@ async function readSection(
         : type === 'balances' && categories.some((c) => c.category === 'В печи')
           ? ['Сырьё', 'В печи', 'Продукция']
           : ['Сырьё', 'Продукция'];
+  if (type === 'oven')
+    labels.splice(0, labels.length, 'В печи', 'Сушка завершена');
+  for (const x of categories)
+    if (!labels.includes(x.category)) labels.push(x.category);
+  if (summary?.dryingloss != null) {
+    const category = 'Потеря при сушке';
+    labels.push(category);
+    categories.push({ category, amount: summary.dryingloss });
+  }
   // Preserve standalone spreadsheet column positions.
   const keys =
     type === 'balances' && !q.detail && !q.batchId
-      ? ['category', 'name', 'amount']
+      ? ['category', 'name', 'amount', 'article', 'grams', 'packs', 'batch']
       : type === 'write-offs'
-        ? combined
-          ? ['date', 'action', ...fields[type].slice(1)]
-          : [...fields[type], 'action']
-        : fields[type];
+        ? [
+            ...(combined
+              ? ['date', 'action', ...fields[type].slice(1)]
+              : [...fields[type], 'action']),
+            'article',
+            'grams',
+            'packs',
+          ]
+        : type === 'production'
+          ? [...fields[type], 'dryingloss']
+          : fields[type];
   const groups =
     type === 'shipments'
       ? await tx.$queryRaw<
@@ -406,23 +500,43 @@ async function readSection(
     })),
     ...(combined || split
       ? {
-          metrics: split
-            ? labels.map((name) => ({
-                name,
-                weight:
-                  categories
-                    .find((row) => row.category === name)
-                    ?.amount.toFixed(3) ?? '0.000',
-              }))
-            : [
-                {
-                  name:
-                    type === 'receipts'
-                      ? 'Приёмка сырья'
-                      : 'Отгружено продукции',
-                  weight: summary?.amount?.toFixed(3) ?? '0.000',
-                },
-              ],
+          metrics:
+            type === 'packing'
+              ? [
+                  {
+                    name: 'Годная продукция',
+                    weight: summary?.amount?.toFixed(3) ?? '0.000',
+                  },
+                  {
+                    name: 'Брак пачек',
+                    weight: summary?.loss?.toFixed(3) ?? '0.000',
+                  },
+                  {
+                    name: 'Брак без упаковки',
+                    weight: summary?.waste?.toFixed(3) ?? '0.000',
+                  },
+                  {
+                    name: 'Расход сушёной продукции',
+                    weight: summary?.used?.toFixed(3) ?? '0.000',
+                  },
+                ]
+              : split
+                ? labels.map((name) => ({
+                    name,
+                    weight:
+                      categories
+                        .find((row) => row.category === name)
+                        ?.amount.toFixed(3) ?? '0.000',
+                  }))
+                : [
+                    {
+                      name:
+                        type === 'receipts'
+                          ? 'Приёмка сырья'
+                          : 'Отгружено продукции',
+                      weight: summary?.amount?.toFixed(3) ?? '0.000',
+                    },
+                  ],
         }
       : {}),
   };

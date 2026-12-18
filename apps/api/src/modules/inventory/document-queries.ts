@@ -1,4 +1,4 @@
-import type { Prisma, PrismaClient, RoleCode } from '@prisma/client';
+import { Prisma, type PrismaClient, type RoleCode } from '@prisma/client';
 import type { z } from 'zod';
 import type {
   auditQuery,
@@ -57,7 +57,16 @@ export async function listShipments(
     customerId: filter.customerId,
     status: filter.status,
     operation: { effectiveDate: range(filter), reversedBy: null },
-    items: filter.batchId ? { some: { batchId: filter.batchId } } : undefined,
+    items: filter.batchId
+      ? {
+          some: {
+            OR: [
+              { batchId: filter.batchId },
+              { stockProductId: filter.batchId },
+            ],
+          },
+        }
+      : undefined,
     OR: filter.search
       ? [
           { number: numberFilter(filter.search) },
@@ -103,6 +112,9 @@ export async function listShipments(
     rows.map(({ operation: op, items, ...row }) => ({
       ...row,
       ...stamp(op),
+      totalWeight: items
+        .reduce((sum, x) => sum.add(x.weight), new Prisma.Decimal(0))
+        .toFixed(3),
       delivery: events
         .filter((e) => e.entityId === row.operationId)
         .map((e) => ({

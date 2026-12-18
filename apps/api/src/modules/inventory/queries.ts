@@ -354,7 +354,8 @@ export async function listOven(
   const where: Prisma.OvenLoadWhereInput = {
     ovenId: filter.ovenId,
     batchId: filter.batchId,
-    production: null,
+    operation: { reversedBy: null },
+    production: { none: { operation: { reversedBy: null } } },
     OR: filter.search
       ? [{ materialSnapshot: contains }, { source: { number: contains } }]
       : undefined,

@@ -270,7 +270,12 @@ export function Dashboard({ role }: { role: Role; roles: Role[] }) {
         ]
       : role === 'P'
         ? [receipt, production, writeOff, productStock]
-        : [shipment, writeOff, productStock, shippingHistory];
+        : [
+            shipment,
+            writeOff,
+            { ...productStock, to: '/packed-stock' },
+            shippingHistory,
+          ];
   const [primary, ...shortcuts] = actions;
   return (
     <div className={`dashboard dashboard-${role}`}>

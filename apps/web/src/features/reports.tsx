@@ -15,7 +15,9 @@ const types = {
 };
 const sections = [
   ['receipts', 'Приёмка сырья'],
+  ['oven', 'Загрузки в печь'],
   ['production', 'Производство'],
+  ['packing', 'Фасовка'],
   ['shipments', 'Отгрузки'],
   ['write-offs', 'Списания'],
   ['balances', 'Складские остатки'],
@@ -37,6 +39,7 @@ type Result = {
   metrics?: { name: string; weight: string }[];
 };
 type Document = {
+  productDefects?: string;
   dateFrom?: string;
   dateTo: string;
   sections: (Result & { type: Type | Section })[];
@@ -71,7 +74,8 @@ function ShipmentReport({ section }: { section: Result }) {
               {number} · {date(get(first, 'Дата'))} · {get(first, 'Покупатель')}
             </h3>
             <p>
-              {get(first, 'Доставка')} · {get(first, 'Сотрудник')} ·{' '}
+              {get(first, 'Склад расхода')} · {get(first, 'Доставка')} ·{' '}
+              {get(first, 'Сотрудник')} ·{' '}
               <strong>
                 {total === '—'
                   ? 'Продолжение документа'
@@ -223,6 +227,14 @@ export function Reports() {
                   <option value="">Все партии</option>
                 )}
                 <option value="RAW">Сырьё</option>
+                {type !== 'batch-movement' && (
+                  <>
+                    <option value="PACKED">Готовая продукция</option>
+                    {type === 'balances' && (
+                      <option value="OVEN">В печи</option>
+                    )}
+                  </>
+                )}
                 <option value="PRODUCT">Продукция</option>
               </select>
             </label>
@@ -381,6 +393,12 @@ export function Reports() {
               title="Предварительный просмотр"
               note={`${result.dateFrom ? `${date(result.dateFrom)} — ` : 'По '}${date(result.dateTo)}`}
             />
+            {result.productDefects && (
+              <p>
+                Брак продукции при фасовке и отдельных списаниях ·{' '}
+                <strong>{kg(result.productDefects)}</strong>
+              </p>
+            )}
             <div className="report-actions">
               <button
                 type="button"

@@ -37,15 +37,12 @@ export async function loadSkus(
   mode: 'SHIPMENT' | 'PACKING' | 'PACK_WRITE_OFF' = 'SHIPMENT',
 ) {
   const ids = items.map((item) => item.skuId);
-  const locking =
-    mode === 'SHIPMENT'
-      ? Prisma.sql`FOR SHARE OF s,p`
-      : Prisma.sql`FOR UPDATE OF s FOR SHARE OF p`;
+  const locking = Prisma.sql`FOR UPDATE OF s FOR SHARE OF p`;
   await db.$queryRaw`SELECT s.id FROM skus s JOIN product_types p ON p.id=s.product_type_id WHERE s.id IN (${Prisma.join(ids.map((id) => Prisma.sql`${id}::uuid`))}) ORDER BY s.id ${locking}`;
   const skus = await db.sku.findMany({
     where: {
       id: { in: ids },
-      ...(mode === 'PACK_WRITE_OFF'
+      ...(mode !== 'PACKING'
         ? {}
         : { active: true, productType: { active: true } }),
     },
@@ -60,11 +57,7 @@ export async function loadSkus(
   const byId = new Map(skus.map((sku) => [sku.id, sku]));
   return items.map(({ skuId, packs, version }) => {
     const sku = byId.get(skuId)!;
-    if (
-      version &&
-      version !==
-        (mode === 'PACK_WRITE_OFF' ? stockVersion(sku) : skuVersion(sku))
-    )
+    if (version !== (mode === 'PACKING' ? skuVersion(sku) : stockVersion(sku)))
       throw new ApiError(
         409,
         'SKU_CHANGED',
@@ -114,20 +107,60 @@ export async function prepareExpense(
         'Выберите активного получателя',
       );
 
-    for (const row of lines)
-      totals.set(
-        row.productTypeId,
-        (totals.get(row.productTypeId) ?? 0n) + row.grams,
-      );
+    const stocks = await db.batch.findMany({
+      where: {
+        id: { in: lines.flatMap((l) => (l.packedId ? [l.packedId] : [])) },
+        kind: 'PACKED',
+      },
+      include: { balance: true },
+    });
+    const byId = new Map(stocks.map((b) => [b.skuId, b]));
+    const changes = lines.map(({ snapshot, grams }) => {
+      const b = byId.get(snapshot.skuId);
+      const balance = b?.balance;
+      if (!b || !balance?.packs || balance.packs < BigInt(snapshot.packs))
+        throw new ApiError(
+          409,
+          'INSUFFICIENT_PACKS',
+          'Недостаточно готовых пачек по артикулу ' +
+            snapshot.article +
+            '. Обновите остатки.',
+        );
+      if (
+        balance.packs * BigInt(snapshot.packGrams) !==
+        parseWeight(balance.quantity.toFixed(3))
+      )
+        throw new ApiError(
+          503,
+          'STOCK_INCONSISTENT',
+          'Вес и количество пачек расходятся.',
+        );
+      return {
+        batchId: b.id,
+        batchDate: b.effectiveDate,
+        number: snapshot.article,
+        previous: balance.quantity,
+        previousPacks: balance.packs,
+        deltaPacks: -BigInt(snapshot.packs),
+        delta: -grams,
+      };
+    });
+    const items = lines.map(({ snapshot }, j) => ({
+      ...snapshot,
+      stockProductId: snapshot.batchId,
+      batchId: changes[j]!.batchId,
+    }));
     await db.shipment.create({
       data: {
         operationId: operation.id,
+        stockModel: 'PACKED',
         number,
         customerId,
         customerSnapshot: customer.name,
-        items: { create: lines.map((row) => row.snapshot) },
+        items: { create: items },
       },
     });
+    return { number, changes, customer: customer.name, items };
   } else
     totals.set(command.payload.batchId, parseWeight(command.payload.weight));
   const batches = await db.batch.findMany({
@@ -139,18 +172,10 @@ export async function prepareExpense(
     include: { balance: true },
   });
   if (batches.length !== totals.size) {
-    if (command.kind === 'SHIPMENT')
-      throw new ApiError(
-        409,
-        'INSUFFICIENT_STOCK',
-        'Недостаточный остаток продукции',
-      );
     throw missing();
   }
   if (command.kind === 'WRITE_OFF') {
     const batch = batches[0]!;
-    if (command.payload.isDefect && batch.kind !== 'PRODUCT')
-      throw new ApiError(400, 'INVALID_DEFECT', 'Выберите сушёную продукцию.');
     await db.writeOff.create({
       data: {
         operationId: operation.id,

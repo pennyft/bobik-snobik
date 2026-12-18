@@ -100,6 +100,7 @@ model MaterialType {
 }
 
 model ProductType {
+  shippedItems ShipmentItem[]
   materials      MaterialType[]
   skus           Sku[]
   id             String         @id @default(uuid()) @db.Uuid
@@ -247,14 +248,14 @@ model OvenLoad {
   oven             Batch          @relation("oven", fields: [ovenId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   materialSnapshot String         @map("material_snapshot")
   weight           Decimal        @db.Decimal(15, 3)
-  production       ProductionRun?
+  production       ProductionRun[]
 
   @@index([batchId])
   @@map("oven_loads")
 }
 
 model ProductionRun {
-  ovenId      String?            @unique @map("oven_id") @db.Uuid
+  ovenId      String?            @map("oven_id") @db.Uuid
   load        OvenLoad?          @relation(fields: [ovenId], references: [ovenId], onDelete: Restrict, onUpdate: Restrict)
   operationId String             @id @map("operation_id") @db.Uuid
   operation   Operation          @relation(fields: [operationId], references: [id], onDelete: Restrict, onUpdate: Restrict)
@@ -262,6 +263,7 @@ model ProductionRun {
   inputs      ProductionInput[]
   outputs     ProductionOutput[]
 
+  @@index([ovenId])
   @@map("production_runs")
 }
 
@@ -300,7 +302,13 @@ enum ShipmentStatus {
   DELIVERED
 }
 
+enum ShipmentStock {
+  BULK
+  PACKED
+}
+
 model Shipment {
+  stockModel       ShipmentStock @default(PACKED) @map("stock_model")
   status           ShipmentStatus @default(SHIPPED)
   operationId      String         @id @map("operation_id") @db.Uuid
   operation        Operation      @relation(fields: [operationId], references: [id], onDelete: Restrict, onUpdate: Restrict)
@@ -315,6 +323,8 @@ model Shipment {
 }
 
 model ShipmentItem {
+  stockProductId String? @map("stock_product_id") @db.Uuid
+  stockProduct ProductType? @relation(fields:[stockProductId], references:[id], onDelete:Restrict,onUpdate:Restrict)
   legacyBatchId   String?  @map("legacy_batch_id") @db.Uuid
   skuId           String?  @map("sku_id") @db.Uuid
   sku             Sku?     @relation(fields: [skuId], references: [id], onDelete: Restrict, onUpdate: Restrict)

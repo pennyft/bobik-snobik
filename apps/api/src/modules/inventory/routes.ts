@@ -12,7 +12,7 @@ import {
   missing,
 } from '../../lib/http.js';
 import { packedStock, packingHistory } from './packing.js';
-import { loadSkus, skuVersion } from './expenses.js';
+import { skuVersion } from './expenses.js';
 import { reason } from './contracts.js';
 import { audit, rolesOf, type Auth } from '../auth/session.js';
 import {
@@ -101,7 +101,20 @@ export function registerInventory(
     await requireRead(request);
     return rawGroups(db, pagination.parse(request.query));
   });
-  const stockQuery = pagination.extend({ skuId: z.uuid().optional() });
+  const skuIdsQuery = z
+    .string()
+    .max(3699)
+    .regex(/^[0-9a-f,-]+$/i)
+    .refine((v) => v.split(',').every((id) => z.uuid().safeParse(id).success))
+    .optional();
+  const skuQuery = pagination.extend({
+    productTypeId: z.uuid().optional(),
+    skuIds: skuIdsQuery,
+  });
+  const stockQuery = pagination.extend({
+    skuId: z.uuid().optional(),
+    skuIds: skuIdsQuery,
+  });
   app.get('/packed-stock', contract({ query: stockQuery }), async (request) => {
     if (!(await roles(request)).length) throw forbidden();
     return packedStock(db, stockQuery.parse(request.query));
@@ -141,15 +154,7 @@ export function registerInventory(
         body: packWriteOffBody.parse(request.body),
       }),
   );
-  const skuQuery = pagination.extend({
-    productTypeId: z.uuid().optional(),
-    skuIds: z
-      .string()
-      .max(3699)
-      .regex(/^[0-9a-f,-]+$/i)
-      .refine((v) => v.split(',').every((id) => z.uuid().safeParse(id).success))
-      .optional(),
-  });
+
   app.get('/skus', contract({ query: skuQuery }), async (request) => {
     if (!(await roles(request)).length) throw forbidden();
     const { page, pageSize, search, productTypeId, skuIds } = skuQuery.parse(
@@ -272,37 +277,11 @@ export function registerInventory(
   app.post(
     '/shipments/check',
     contract({ body: shipmentBody }),
-    async (request) => {
-      const data = shipmentBody.parse(request.body);
-      return db.$transaction(async (tx) => {
-        const { user } = await auth.session(request, {
-          db: tx,
-          mutation: true,
-        });
-        if (!canReadShipments(rolesOf(user))) throw forbidden();
-        const lines = await loadSkus(tx, data.items);
-        const customer = await tx.customer.findUnique({
-          where: { id: data.customerId, active: true },
-        });
-        if (!customer)
-          throw new ApiError(
-            409,
-            'INACTIVE',
-            'Выберите действующего покупателя',
-          );
-        const balances = await tx.stockBalance.findMany({
-          where: { batchId: { in: lines.map((l) => l.productTypeId) } },
-        });
-        return {
-          customer: customer.name,
-          items: lines.map((l) => l.snapshot),
-          balances: balances.map((b) => ({
-            id: b.batchId,
-            quantity: b.quantity.toFixed(3),
-          })),
-        };
-      });
-    },
+    async (request) =>
+      postInventory(db, auth, request, undefined, {
+        route: 'shipments',
+        body: shipmentBody.parse(request.body),
+      }),
   );
   post('/shipments', shipmentBody, (body) => ({
     route: 'shipments',

@@ -9,17 +9,17 @@ import {
 } from './contracts.js';
 
 const id = 'e13bab07-442a-4702-86f5-e15ec0251a10';
-it('validates reasons and prevents duplicate or oversized shipment items', () => {
-  const item = { skuId: id, packs: 1 };
+it('validates reasons and merges duplicates and prevents oversized shipment items', () => {
+  const item = { skuId: id, packs: 1, version: 'a'.repeat(64) };
   expect(
     shipmentBody.safeParse({ customerId: id, items: [item] }).success,
   ).toBe(true);
   expect(
-    shipmentBody.safeParse({
+    shipmentBody.parse({
       customerId: id,
       items: [item, { ...item, skuId: id.toUpperCase() }],
-    }).success,
-  ).toBe(false);
+    }).items,
+  ).toEqual([{ ...item, packs: 2 }]);
   expect(
     shipmentBody.safeParse({ customerId: id, items: Array(101).fill(item) })
       .success,

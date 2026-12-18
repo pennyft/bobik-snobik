@@ -175,6 +175,26 @@ async function activate(login, temp) {
       true,
     );
   }
+  async function packForSale(lines) {
+    const query = '?skuIds=' + lines.map((x) => x.skuId).join(',');
+    const { items } = await api('/skus' + query, null, act.P);
+    await api(
+      '/packing',
+      {
+        items: lines.map(({ skuId, packs }) => {
+          const { version, productTypeId } = items.find((s) => s.id === skuId);
+          return { skuId, version, productTypeId, packs: packs + 10 };
+        }),
+      },
+      act.P,
+      true,
+    );
+    const stock = await api('/packed-stock' + query, null, act.S);
+    return lines.map((x) => ({
+      ...x,
+      version: stock.items.find((s) => s.id === x.skuId).version,
+    }));
+  }
   const earlierRun = await dry(
     earlierReceipt.balances[0].batchId,
     '175.480',
@@ -186,7 +206,7 @@ async function activate(login, temp) {
     '/shipments',
     {
       customerId: c[2],
-      items: [{ skuId: sku[3], packs: 290 }],
+      items: await packForSale([{ skuId: sku[3], packs: 290 }]),
     },
     act.S,
     true,
@@ -271,10 +291,12 @@ async function activate(login, temp) {
       '/shipments',
       {
         customerId: c[i],
-        items: rows.map(([j, weight]) => ({
-          skuId: sku[p.indexOf(out[j].batchId)],
-          packs: Number(weight) * 4,
-        })),
+        items: await packForSale(
+          rows.map(([j, weight]) => ({
+            skuId: sku[p.indexOf(out[j].batchId)],
+            packs: Number(weight) * 4,
+          })),
+        ),
       },
       act.S,
       true,

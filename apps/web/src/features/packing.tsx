@@ -5,7 +5,7 @@ import { DraftInput } from '../lib/drafts';
 import { DataTable, SectionHeading } from '../components/workspace';
 import { ListControls, useList } from './access/admin';
 import { field, RequiredField } from './access/forms';
-import { PostingForm, Picker } from './inventory';
+import { PostingForm, Picker, CorrectionActions } from './inventory';
 import { ProductLines, checkPacking, mass, packPreview } from './shipment';
 
 type Stock = {
@@ -55,9 +55,11 @@ const title = (row: Stock) =>
     .join(' · ');
 
 export function PackedStock({
+  admin,
   canPack,
   canWriteBulk,
 }: {
+  admin: boolean;
   canPack: boolean;
   canWriteBulk: boolean;
 }) {
@@ -134,6 +136,7 @@ export function PackedStock({
                   timeZone: 'Europe/Minsk',
                 })}
                 <small className="cell-note">{r.actor}</small>
+                {admin && <CorrectionActions id={r.id} />}
               </>
             ),
           },
@@ -207,7 +210,7 @@ export function Packing() {
     </PostingForm>
   );
 }
-function ScrapFields() {
+export function ScrapFields() {
   const saved = new URLSearchParams(useContext(DraftInput));
   const [selected, setSelected] = useState({
     grams: Number(saved.get('grams')),
