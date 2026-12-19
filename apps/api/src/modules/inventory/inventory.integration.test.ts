@@ -2249,9 +2249,15 @@ it('проводит полный цикл и сохраняет аудит пе
   ).toEqual(['WRITE_OFF', 'CORRECTION', 'WRITE_OFF']);
   const audit = await route(
     'GET',
-    `/audit?action=CORRECTION_POSTED&actorId=${adminId}`,
+    `/audit?action=CORRECTION_POSTED&actorId=${adminId}&sort=desc&pageSize=1`,
     admin,
   );
+  expect(audit.statusCode).toBe(200);
+  expect(
+    await db.auditLog.count({
+      where: { entityId: applied.operationId, action: 'CORRECTION_POSTED' },
+    }),
+  ).toBe(1);
   expect(audit.json().items).toContainEqual(
     expect.objectContaining({
       entityId: applied.operationId,
