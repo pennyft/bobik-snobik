@@ -147,7 +147,7 @@ async function saveDraft(
 
 // Serialize autosaves from this form; IndexedDB checks the version shared across tabs.
 export class DraftWriter {
-  private tail: Promise<void> = Promise.resolve();
+  private tail: Promise<unknown> = Promise.resolve();
   constructor(private current?: Draft) {}
   save(
     user: string,
@@ -165,6 +165,7 @@ export class DraftWriter {
         state,
         pending,
       );
+      return this.current.updatedAt;
     });
     this.tail = task.catch(() => undefined);
     return task;

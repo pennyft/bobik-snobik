@@ -1,3 +1,4 @@
+import { SelectField } from './choices';
 import { useState, type FormEvent } from 'react';
 import { api, downloadReport, type Entry } from '../lib/api';
 import { DataTable, SectionHeading } from '../components/workspace';
@@ -112,6 +113,7 @@ export function Reports() {
   const [selected, setSelected] = useState<Section[]>(['balances']);
   const [kind, setKind] = useState('');
   const [result, setResult] = useState<Document>();
+  const [preview, setPreview] = useState('');
   const [query, setQuery] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -147,6 +149,7 @@ export function Reports() {
         filters.set(key, value);
     });
     if (combined) filters.set('sections', selected.join(','));
+    setPreview('');
     setResult(undefined);
     void load(filters.toString());
   }
@@ -178,24 +181,16 @@ export function Reports() {
         }}
       >
         <fieldset className="report-fields" disabled={busy || exporting}>
-          <label>
-            Вид отчёта
-            <select
-              value={type}
-              onChange={(event) => {
-                const next = event.target.value as Type;
-                setType(next);
-                setKind(next === 'batch-movement' ? 'RAW' : '');
-                setError('');
-              }}
-            >
-              {Object.entries(types).map(([key, label]) => (
-                <option key={key} value={key}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </label>
+          <SelectField
+            label="Вид отчёта"
+            items={types}
+            value={type}
+            onChange={(next) => {
+              setType(next as Type);
+              setKind(next === 'batch-movement' ? 'RAW' : '');
+              setError('');
+            }}
+          />
           {type !== 'balances' && (
             <label>
               С даты
@@ -213,31 +208,53 @@ export function Reports() {
             {type === 'balances' ? 'На конец дня' : 'По дату'}
             <input type="date" name="dateTo" defaultValue={today()} required />
           </label>
+          {type !== 'balances' && (
+            <div className="date-shortcuts">
+              {['Сегодня', 'С начала месяца'].map((text, i) => (
+                <button
+                  type="button"
+                  key={text}
+                  className="secondary"
+                  onClick={(event) => {
+                    const form = event.currentTarget.form;
+                    if (!form) return;
+                    const from = form.elements.namedItem('dateFrom'),
+                      to = form.elements.namedItem('dateTo');
+                    if (
+                      from instanceof HTMLInputElement &&
+                      to instanceof HTMLInputElement
+                    ) {
+                      const day = today();
+                      from.value = i ? day.slice(0, 7) + '-01' : day;
+                      to.value = day;
+                      setError('');
+                      setResult(undefined);
+                    }
+                  }}
+                >
+                  {text}
+                </button>
+              ))}
+            </div>
+          )}
           {(type === 'balances' ||
             type === 'write-offs' ||
             type === 'batch-movement') && (
-            <label>
-              Тип партии
-              <select
-                name="kind"
-                value={kind}
-                onChange={(event) => setKind(event.target.value)}
-              >
-                {type !== 'batch-movement' && (
-                  <option value="">Все партии</option>
-                )}
-                <option value="RAW">Сырьё</option>
-                {type !== 'batch-movement' && (
-                  <>
-                    <option value="PACKED">Готовая продукция</option>
-                    {type === 'balances' && (
-                      <option value="OVEN">В печи</option>
-                    )}
-                  </>
-                )}
-                <option value="PRODUCT">Продукция</option>
-              </select>
-            </label>
+            <SelectField
+              label="Тип партии"
+              name="kind"
+              items={{
+                ...(type !== 'batch-movement' ? { '': 'Все партии' } : {}),
+                RAW: 'Сырьё',
+                ...(type !== 'batch-movement'
+                  ? { PACKED: 'Готовая продукция' }
+                  : {}),
+                ...(type === 'balances' ? { OVEN: 'В печи' } : {}),
+                PRODUCT: 'Продукция',
+              }}
+              value={kind}
+              onChange={setKind}
+            />
           )}
           {(type === 'balances' ||
             (combined && selected.includes('balances'))) && (
@@ -277,17 +294,11 @@ export function Reports() {
                 title={(item) => item.displayName}
                 optional
               />
-              <label>
-                Действие{' '}
-                <select name="action">
-                  <option value="">Все действия</option>
-                  {Object.entries(actionLabels).map(([code, label]) => (
-                    <option key={code} value={code}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <SelectField
+                label="Действие"
+                name="action"
+                items={{ '': 'Все действия', ...actionLabels }}
+              />
             </>
           )}
           {combined && (
@@ -330,45 +341,54 @@ export function Reports() {
                   ))}
                 </div>
               </fieldset>
-              {selected.some((section) => section !== 'receipts') && (
-                <Picker<Entry>
-                  path="/directories/product-types"
-                  name="productTypeId"
-                  label="Продукция"
-                  title={(item) => item.name}
-                  optional
-                />
-              )}
               {!!selected.length && (
-                <Picker<BatchOption>
-                  path="/batches"
-                  name="batchId"
-                  label="Партия сырья или продукция"
-                  title={(item) =>
-                    item.kind === 'RAW'
-                      ? item.number + ' · ' + item.name
-                      : item.name
-                  }
-                  optional
-                />
-              )}
-              {selected.includes('receipts') && (
-                <Picker<Entry>
-                  path="/directories/suppliers"
-                  name="supplierId"
-                  label="Поставщик приёмки"
-                  title={(item) => item.name}
-                  optional
-                />
-              )}
-              {selected.includes('shipments') && (
-                <Picker<Entry>
-                  path="/directories/customers"
-                  name="customerId"
-                  label="Получатель отгрузки"
-                  title={(item) => item.name}
-                  optional
-                />
+                <details className="filters">
+                  <summary>
+                    Фильтры по продукции, партиям и контрагентам
+                  </summary>
+                  <div className="filter-grid">
+                    {selected.some((section) => section !== 'receipts') && (
+                      <Picker<Entry>
+                        path="/directories/product-types"
+                        name="productTypeId"
+                        label="Продукция"
+                        title={(item) => item.name}
+                        optional
+                      />
+                    )}
+                    {!!selected.length && (
+                      <Picker<BatchOption>
+                        path="/batches"
+                        name="batchId"
+                        label="Партия сырья или продукция"
+                        title={(item) =>
+                          item.kind === 'RAW'
+                            ? item.number + ' · ' + item.name
+                            : item.name
+                        }
+                        optional
+                      />
+                    )}
+                    {selected.includes('receipts') && (
+                      <Picker<Entry>
+                        path="/directories/suppliers"
+                        name="supplierId"
+                        label="Поставщик приёмки"
+                        title={(item) => item.name}
+                        optional
+                      />
+                    )}
+                    {selected.includes('shipments') && (
+                      <Picker<Entry>
+                        path="/directories/customers"
+                        name="customerId"
+                        label="Получатель отгрузки"
+                        title={(item) => item.name}
+                        optional
+                      />
+                    )}
+                  </div>
+                </details>
               )}
             </>
           )}
@@ -419,102 +439,125 @@ export function Reports() {
               {exporting && <span role="status">Формируем файл…</span>}
             </div>
           </section>
-          {result.sections.map((section) => (
-            <section
-              className="panel report-panel"
-              key={section.type}
-              aria-label={section.title}
-            >
-              <SectionHeading
-                title={section.title}
-                note={`${section.type === 'balances' ? `На конец ${date(section.dateTo)} · ` : ''}Строк: ${section.total}${!section.metrics && section.weight !== undefined ? ` · итого ${kg(section.weight)}` : ''}`}
-              />
-              {!!section.metrics?.length && (
-                <ul className="report-metrics">
-                  {section.metrics.map((metric) => (
-                    <li key={metric.name}>
-                      {metric.name} <strong>{kg(metric.weight)}</strong>
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {section.groups.length > 0 && (
-                <>
-                  <h3>Итоги по получателям</h3>
-                  <DataTable
-                    rows={section.groups}
-                    identify={(row) => row.name}
-                    label="Итоги по получателям"
-                    columns={[
-                      { label: 'Получатель', cell: (row) => row.name },
-                      {
-                        label: 'Вес, кг',
-                        cell: (row) => kg(row.weight).slice(0, -3),
-                        numeric: true,
-                      },
-                    ]}
-                  />
-                </>
-              )}
-              {!section.total && <p>По выбранным условиям записей нет.</p>}
-              {section.type === 'shipments' ? (
-                <ShipmentReport section={section} />
-              ) : (
-                <DataTable<Row>
-                  rows={section.rows}
-                  identify={(row) => row.id}
-                  label={section.title}
-                  columns={section.columns.map((label, index) => ({
-                    label,
-                    cell: (row) =>
-                      label.endsWith(', кг') && row.cells[index] !== '—'
-                        ? kg(row.cells[index]!).slice(0, -3)
-                        : label === 'Дата' && section.type !== 'audit'
-                          ? date(row.cells[index]!)
-                          : section.type === 'audit' && label === 'Действие'
-                            ? (actionLabels[row.cells[index] ?? ''] ??
-                              row.cells[index])
-                            : row.cells[index],
-                    numeric: label.endsWith(', кг'),
-                  }))}
+          {result.sections.length > 1 && (
+            <div className="tabs" role="group" aria-label="Просмотр разделов">
+              <button
+                type="button"
+                aria-pressed={!preview}
+                onClick={() => setPreview('')}
+              >
+                Все разделы
+              </button>
+              {result.sections.map((section) => (
+                <button
+                  type="button"
+                  key={section.type}
+                  aria-pressed={preview === section.type}
+                  onClick={() => setPreview(section.type)}
+                >
+                  {section.title}
+                </button>
+              ))}
+            </div>
+          )}
+          {result.sections
+            .filter((section) => !preview || preview === section.type)
+            .map((section) => (
+              <section
+                className="panel report-panel"
+                key={section.type}
+                aria-label={section.title}
+              >
+                <SectionHeading
+                  title={section.title}
+                  note={`${section.type === 'balances' ? `На конец ${date(section.dateTo)} · ` : ''}Строк: ${section.total}${!section.metrics && section.weight !== undefined ? ` · итого ${kg(section.weight)}` : ''}`}
                 />
-              )}
-              {combined && section.total > section.rows.length && (
-                <p>
-                  В предпросмотре первые {section.rows.length} строк. В выгрузку
-                  войдут все строки раздела с учётом лимита отчёта.
-                </p>
-              )}
-              {!combined && section.total > section.pageSize && (
-                <div className="report-actions" aria-label="Страницы">
-                  <button
-                    type="button"
-                    className="secondary"
-                    disabled={busy || exporting || section.page <= 1}
-                    onClick={() => void load(query, section.page - 1)}
-                  >
-                    Назад
-                  </button>
-                  <span role="status">
-                    Страница {section.page} из{' '}
-                    {Math.ceil(section.total / section.pageSize)}
-                  </span>
-                  <button
-                    type="button"
-                    className="secondary"
-                    disabled={
-                      busy ||
-                      exporting ||
-                      section.page * section.pageSize >= section.total
-                    }
-                    onClick={() => void load(query, section.page + 1)}
-                  >
-                    Далее
-                  </button>
-                </div>
-              )}
-            </section>
-          ))}
+                {!!section.metrics?.length && (
+                  <ul className="report-metrics">
+                    {section.metrics.map((metric) => (
+                      <li key={metric.name}>
+                        {metric.name} <strong>{kg(metric.weight)}</strong>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {section.groups.length > 0 && (
+                  <>
+                    <h3>Итоги по получателям</h3>
+                    <DataTable
+                      rows={section.groups}
+                      identify={(row) => row.name}
+                      label="Итоги по получателям"
+                      columns={[
+                        { label: 'Получатель', cell: (row) => row.name },
+                        {
+                          label: 'Вес, кг',
+                          cell: (row) => kg(row.weight).slice(0, -3),
+                          numeric: true,
+                        },
+                      ]}
+                    />
+                  </>
+                )}
+                {!section.total && <p>По выбранным условиям записей нет.</p>}
+                {section.type === 'shipments' ? (
+                  <ShipmentReport section={section} />
+                ) : (
+                  <DataTable<Row>
+                    rows={section.rows}
+                    identify={(row) => row.id}
+                    label={section.title}
+                    columns={section.columns.map((label, index) => ({
+                      label,
+                      cell: (row) =>
+                        label.endsWith(', кг') && row.cells[index] !== '—'
+                          ? kg(row.cells[index]!).slice(0, -3)
+                          : label === 'Дата' && section.type !== 'audit'
+                            ? date(row.cells[index]!)
+                            : section.type === 'audit' && label === 'Действие'
+                              ? (actionLabels[row.cells[index] ?? ''] ??
+                                row.cells[index])
+                              : row.cells[index],
+                      numeric: label.endsWith(', кг'),
+                    }))}
+                  />
+                )}
+                {combined && section.total > section.rows.length && (
+                  <p>
+                    В предпросмотре первые {section.rows.length} строк. В
+                    выгрузку войдут все строки раздела с учётом лимита отчёта.
+                  </p>
+                )}
+                {!combined && section.total > section.pageSize && (
+                  <div className="report-actions" aria-label="Страницы">
+                    <button
+                      type="button"
+                      className="secondary"
+                      disabled={busy || exporting || section.page <= 1}
+                      onClick={() => void load(query, section.page - 1)}
+                    >
+                      Назад
+                    </button>
+                    <span role="status">
+                      Страница {section.page} из{' '}
+                      {Math.ceil(section.total / section.pageSize)}
+                    </span>
+                    <button
+                      type="button"
+                      className="secondary"
+                      disabled={
+                        busy ||
+                        exporting ||
+                        section.page * section.pageSize >= section.total
+                      }
+                      onClick={() => void load(query, section.page + 1)}
+                    >
+                      Далее
+                    </button>
+                  </div>
+                )}
+              </section>
+            ))}
         </>
       )}
     </>

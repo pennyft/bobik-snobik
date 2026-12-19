@@ -1,4 +1,4 @@
-import { useContext, useEffect, useState, useRef } from 'react';
+import { useId, useContext, useEffect, useState, useRef } from 'react';
 import {
   weightInGrams,
   normalizeWeightInput,
@@ -87,6 +87,7 @@ export function ProductLines({
   packing?: boolean;
   correction?: boolean;
 }) {
+  const group = useId();
   const fields = useContext(DraftInput);
   const saved = new URLSearchParams(fields);
   const online = useContext(DraftAccess)?.online ?? true;
@@ -170,8 +171,10 @@ export function ProductLines({
   }, [online, packing, correction]);
   const totals = new Map<string, bigint>();
   let total = 0n,
+    packs = 0n,
     loss = 0n;
   for (const row of rows) {
+    packs += amount(1, row.packs);
     const waste = normalizedWaste(row.waste);
     const rejected = packing
       ? amount(row.grams, row.bad) +
@@ -208,8 +211,25 @@ export function ProductLines({
         const { id, product } = row;
         const quantity = stocks[packing ? product : row.sku] ?? row.quantity;
         return (
-          <fieldset className="form-fields stock-line" key={id}>
-            <legend>Позиция {index + 1}</legend>
+          <fieldset
+            className="form-fields stock-line"
+            key={id}
+            aria-labelledby={group + id}
+          >
+            <div className="line-heading">
+              <h3 id={group + id}>Позиция {index + 1}</h3>
+              {rows.length > 1 && (
+                <button
+                  type="button"
+                  data-draft-row
+                  className="cancel-action"
+                  aria-label={'Убрать строку ' + (index + 1)}
+                  onClick={() => setRows(rows.filter((r) => r.id !== id))}
+                >
+                  Убрать
+                </button>
+              )}
+            </div>
             <input type="hidden" name="shipmentRow" value={id} />
             <input type="hidden" name={'grams-' + id} value={row.grams} />
             <input type="hidden" name={'version-' + id} value={row.version} />
@@ -218,7 +238,8 @@ export function ProductLines({
               <Picker
                 path={products}
                 shared={first}
-                label={'Сушёная продукция ' + (index + 1)}
+                label="Сушёная продукция"
+                position={index + 1}
                 name={'product-' + id}
                 title={(b) => b.name}
                 metadata={(b) => ({ quantity: b.quantity })}
@@ -250,7 +271,8 @@ export function ProductLines({
                     shared={
                       !packing || product === common ? catalog : undefined
                     }
-                    label={'Товар ' + (index + 1)}
+                    label="Товар"
+                    position={index + 1}
                     name={'sku-' + id}
                     title={(s) =>
                       s.article +
@@ -288,8 +310,10 @@ export function ProductLines({
                 )}
                 <RequiredField
                   label={
-                    (packing ? 'Годных пачек ' : 'Количество пачек ') +
-                    (index + 1)
+                    <>
+                      {packing ? 'Годных пачек' : 'Количество пачек'}
+                      <span className="sr-only"> {index + 1}</span>
+                    </>
                   }
                 >
                   <input
@@ -305,50 +329,65 @@ export function ProductLines({
                   />
                 </RequiredField>
                 {row.grams > 0 && (
-                  <strong>
-                    {row.grams} г × {row.packs || '—'} пач. ·{' '}
-                    {mass(amount(row.grams, row.packs))}
-                  </strong>
-                )}
-                {packing && (
-                  <div className="pack-loss">
-                    <label>
-                      Брак пачек {index + 1}
-                      <input
-                        type="number"
-                        min={0}
-                        max={2147483647}
-                        step={1}
-                        inputMode="numeric"
-                        placeholder="0"
-                        name={'bad-' + id}
-                        value={row.bad}
-                        onChange={(e) => update(id, { bad: e.target.value })}
-                      />
-                    </label>
-                    <label>
-                      Брак без упаковки, кг {index + 1}
-                      <input
-                        inputMode="decimal"
-                        placeholder="0"
-                        name={'waste-' + id}
-                        value={row.waste}
-                        onChange={(e) => update(id, { waste: e.target.value })}
-                      />
-                    </label>
+                  <div className="line-weight">
+                    {row.packs ? (
+                      <>
+                        {row.grams} г × {row.packs} пач. ={' '}
+                        <strong>{mass(amount(row.grams, row.packs))}</strong>
+                      </>
+                    ) : (
+                      <>Вес пачки · {row.grams} г</>
+                    )}
                   </div>
                 )}
+                {packing && (
+                  <details
+                    className="loss-panel"
+                    open={!!(row.bad || row.waste) || undefined}
+                  >
+                    <summary>
+                      Брак при фасовке
+                      <span className="sr-only"> {index + 1}</span>
+                      {row.bad || row.waste
+                        ? ' · ' +
+                          (row.bad || 0) +
+                          ' пач. и ' +
+                          (row.waste || 0) +
+                          ' кг'
+                        : ''}
+                    </summary>
+                    <div className="pack-loss">
+                      <label>
+                        Брак пачек<span className="sr-only"> {index + 1}</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={2147483647}
+                          step={1}
+                          inputMode="numeric"
+                          placeholder="0"
+                          name={'bad-' + id}
+                          value={row.bad}
+                          onChange={(e) => update(id, { bad: e.target.value })}
+                        />
+                      </label>
+                      <label>
+                        Брак без упаковки, кг
+                        <span className="sr-only"> {index + 1}</span>
+                        <input
+                          inputMode="decimal"
+                          placeholder="0"
+                          name={'waste-' + id}
+                          value={row.waste}
+                          onChange={(e) =>
+                            update(id, { waste: e.target.value })
+                          }
+                        />
+                      </label>
+                    </div>
+                  </details>
+                )}
               </>
-            )}
-            {rows.length > 1 && (
-              <button
-                type="button"
-                data-draft-row
-                className="secondary"
-                onClick={() => setRows(rows.filter((r) => r.id !== id))}
-              >
-                Убрать строку {index + 1}
-              </button>
             )}
           </fieldset>
         );
@@ -376,13 +415,19 @@ export function ProductLines({
           />
         </RequiredField>
       )}
-      <section aria-live="polite">
+      <section className="line-totals" aria-live="polite">
         <h2>
-          {packing ? 'Общий расход' : 'Итого'} {mass(total)}
+          {packing ? 'Общий расход' : 'Итого'}{' '}
+          <span className="measure">{mass(total)}</span> ·{' '}
+          <span className="measure">
+            {packs.toLocaleString('ru-RU')} {packing ? 'годных пач.' : 'пач.'}
+          </span>
         </h2>
         {packing && (
           <p>
-            Годная продукция {mass(total - loss)} · Брак {mass(loss)}
+            Годная продукция{' '}
+            <span className="measure">{mass(total - loss)}</span> · Брак{' '}
+            <span className="measure">{mass(loss)}</span>
           </p>
         )}
         {packing &&
@@ -393,10 +438,10 @@ export function ProductLines({
               weightInGrams(quantity || '0') + (credit.get(id) ?? 0n) - used;
             return (
               <p key={id} className={left < 0 ? 'error' : ''}>
-                {row.name} · расход {mass(used)} ·{' '}
-                {left < 0
-                  ? 'не хватает ' + mass(-left)
-                  : 'останется ' + mass(left)}
+                {row.name} · расход{' '}
+                <span className="measure">{mass(used)}</span> ·{' '}
+                {left < 0 ? 'не хватает ' : 'останется '}
+                <span className="measure">{mass(left < 0 ? -left : left)}</span>
                 {row.quantity && quantity !== row.quantity
                   ? ' · остаток изменился'
                   : ''}

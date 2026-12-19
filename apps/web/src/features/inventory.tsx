@@ -8,7 +8,8 @@ import {
   type ContextType,
 } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router';
-import { Ban, Check, Pencil, Plus, Search } from 'lucide-react';
+import { Ban, Check, Pencil, Plus } from 'lucide-react';
+import { ChoiceField, SelectField } from './choices';
 import { DataTable, SectionHeading } from '../components/workspace';
 import {
   normalizeWeightInput,
@@ -16,7 +17,12 @@ import {
   weightSchema,
 } from '@bobik/shared/weight';
 import { api, RequestError, type Entry } from '../lib/api';
-import { ListControls, useList, type FirstPage } from './access/admin';
+import {
+  ListControls,
+  ListPagination,
+  useList,
+  type FirstPage,
+} from './access/admin';
 import { ActionForm, field, message, RequiredField } from './access/forms';
 import {
   DraftAccess,
@@ -220,7 +226,11 @@ export function Batches({
             </div>
           ) : (
             <div className="toolbar">
-              <Link className="button" to="/packing/new">
+              <Link
+                className="button"
+                state={{ fromList: '/product-batches' }}
+                to="/packing/new"
+              >
                 Фасовать
               </Link>
               <Link className="button secondary" to="/production">
@@ -234,20 +244,17 @@ export function Batches({
         <RawStock />
       ) : (
         <div className="batch-filters">
-          <label>
-            Статус
-            <select
-              value={status}
-              onChange={(event) => setStatus(event.target.value)}
-            >
-              <option value="">Все статусы</option>
-              {(['IN_STOCK', 'DEPLETED', 'SHIPPED'] as const).map((value) => (
-                <option key={value} value={value}>
-                  {statuses[value]}
-                </option>
-              ))}
-            </select>
-          </label>
+          <SelectField
+            label="Статус"
+            value={status}
+            onChange={setStatus}
+            items={{
+              '': 'Все статусы',
+              IN_STOCK: statuses.IN_STOCK,
+              DEPLETED: statuses.DEPLETED,
+              SHIPPED: statuses.SHIPPED,
+            }}
+          />
           <BatchList key={`${kind}:${status}`} kind={kind} status={status} />
         </div>
       )}
@@ -268,6 +275,7 @@ function RawStock() {
           <MaterialStock key={row.id} row={row} />
         ))}
       </div>
+      <ListPagination list={list} />
     </>
   );
 }
@@ -307,6 +315,7 @@ function BatchList({
     <>
       <ListControls list={list} />
       <DataTable
+        layout="batch"
         label={kind === 'RAW' ? 'Партии сырья' : 'Сушёная продукция'}
         rows={list.result?.items ?? []}
         identify={(batch) => batch.id}
@@ -334,6 +343,7 @@ function BatchList({
           },
         ]}
       />
+      <ListPagination list={list} />
     </>
   );
 }
@@ -405,6 +415,17 @@ export function BatchDetail({
             Отправить в печь
           </Link>
         )}
+        {canPost &&
+          batch.kind === 'PRODUCT' &&
+          weightInGrams(batch.quantity) > 0n && (
+            <Link
+              className="button"
+              to={'/packing/new?productId=' + batch.id}
+              state={{ fromList: '/product-batches' }}
+            >
+              Фасовать
+            </Link>
+          )}
       </section>
       <TraceList title="Сырьё для выпуска" kind="RAW" rows={batch.sources} />
       <TraceList
@@ -413,7 +434,7 @@ export function BatchDetail({
         rows={batch.products}
       />
       {canReadProduction && (
-        <Link to={`/production?batchId=${batch.id}`}>
+        <Link to={`/production?view=history&batchId=${batch.id}`}>
           {batch.kind === 'RAW'
             ? 'История выпуска по партии'
             : 'История выпуска продукции'}
@@ -458,22 +479,33 @@ function TraceList({
   );
 }
 
-export function CorrectionActions({ id }: { id: string }) {
+export function CorrectionActions({
+  id,
+  direct = false,
+}: {
+  id: string;
+  direct?: boolean;
+}) {
   const path = '/admin/corrections/new?operationId=' + id;
-  return (
+  const actions = (
     <div className="correction-actions">
       <Link className="button" to={path}>
         <Pencil size={16} aria-hidden="true" />
         Корректировать
       </Link>
-      <Link
-        className="button secondary cancel-document"
-        to={path + '&cancel=1'}
-      >
+      <Link className="button cancel-action" to={path + '&cancel=1'}>
         <Ban size={16} aria-hidden="true" />
         Отменить документ
       </Link>
     </div>
+  );
+  return direct ? (
+    actions
+  ) : (
+    <details className="row-actions">
+      <summary>Действия</summary>
+      {actions}
+    </details>
   );
 }
 function History({ batchId, admin }: { batchId: string; admin: boolean }) {
@@ -483,6 +515,7 @@ function History({ batchId, admin }: { batchId: string; admin: boolean }) {
       <h2>Журнал движений</h2>
       <ListControls list={list} />
       <DataTable
+        layout="batch"
         label="Журнал движений"
         rows={list.result?.items ?? []}
         identify={(row) => row.id}
@@ -519,6 +552,7 @@ function History({ batchId, admin }: { batchId: string; admin: boolean }) {
           { label: 'Изменение', cell: (row) => kg(row.delta), numeric: true },
         ]}
       />
+      <ListPagination list={list} />
     </section>
   );
 }
@@ -528,7 +562,7 @@ export function ProductionHistory({ admin }: { admin: boolean }) {
   const impact = params.get('batchId');
   return (
     <>
-      <h2>История выпуска</h2>
+      <h2 className="sr-only">История выпуска</h2>
       <section className="panel period-filter">
         <ActionForm
           label="Применить период"
@@ -537,7 +571,7 @@ export function ProductionHistory({ admin }: { admin: boolean }) {
             const to = field(values, 'to');
             if (from && to && from > to)
               throw new Error('Дата начала позже даты окончания');
-            const filter = new URLSearchParams();
+            const filter = new URLSearchParams({ view: 'history' });
             if (impact) filter.set('batchId', impact);
             if (from) filter.set('dateFrom', from);
             if (to) filter.set('dateTo', to);
@@ -563,7 +597,8 @@ export function ProductionHistory({ admin }: { admin: boolean }) {
         </ActionForm>
         {impact && (
           <p>
-            Применён фильтр по складу. <Link to="/production">Все выпуски</Link>
+            Применён фильтр по складу.{' '}
+            <Link to="/production?view=history">Все выпуски</Link>
           </p>
         )}
       </section>
@@ -574,6 +609,7 @@ export function ProductionHistory({ admin }: { admin: boolean }) {
 
 function Runs({ filter, admin }: { filter: URLSearchParams; admin: boolean }) {
   const query = new URLSearchParams(filter);
+  query.delete('view');
   query.set('sort', 'desc');
   const list = useList<Run>(`/production?${query}`);
   return (
@@ -642,6 +678,7 @@ function Runs({ filter, admin }: { filter: URLSearchParams; admin: boolean }) {
           },
         ]}
       />
+      <ListPagination list={list} />
     </>
   );
 }
@@ -649,6 +686,7 @@ function Runs({ filter, admin }: { filter: URLSearchParams; admin: boolean }) {
 export function Picker<T extends { id: string }>({
   path,
   label,
+  position,
   name,
   title,
   initial,
@@ -661,6 +699,7 @@ export function Picker<T extends { id: string }>({
 }: {
   path: string;
   label: string;
+  position?: number;
   name: string;
   title: (item: T) => string;
   initial?: T;
@@ -720,50 +759,34 @@ export function Picker<T extends { id: string }>({
     fields.get(name) === selected?.id
       ? selected
       : (choices.find((option) => option.id === selected?.id) ?? selected);
-  const available =
-    chosen && !choices.some((option) => option.id === chosen.id)
-      ? [chosen, ...choices]
-      : choices;
   return (
     <div className="stock-picker">
-      <RequiredField label={label} optional={optional}>
-        <select
+      <RequiredField
+        label={
+          <>
+            {label}
+            {position && <span className="sr-only"> {position}</span>}
+          </>
+        }
+        optional={optional}
+      >
+        <ChoiceField
+          label={position ? `${label} ${position}` : label}
+          choices={choices}
+          chosen={chosen}
+          list={list}
+          online={online}
           name={name}
-          value={chosen?.id ?? ''}
+          placeholder={optional ? (emptyLabel ?? 'Все') : 'Выберите из списка'}
           required={!optional}
-          onChange={(event) => {
-            onPick?.(
-              event.target.value,
-              available.find((o) => o.id === event.target.value),
-            );
-            setSelected(
-              available.find((option) => option.id === event.target.value),
-            );
+          onPick={(id, option) => {
+            onPick?.(id, option);
+            setSelected(option);
           }}
-        >
-          <option value="">
-            {optional ? (emptyLabel ?? 'Все') : 'Выберите из списка'}
-          </option>
-          {available.map((option) => (
-            <option value={option.id} key={option.id}>
-              {option.title}
-            </option>
-          ))}
-        </select>
+        />
       </RequiredField>
-      {chosen && chosen.title.length > 36 && (
-        <small className="selected-title">{chosen.title}</small>
-      )}
       <input type="hidden" name={`${name}Label`} value={chosen?.title ?? ''} />
-      {online && (
-        <details>
-          <summary>
-            <Search size={15} aria-hidden="true" />
-            Поиск<span className="sr-only">: {label.toLowerCase()}</span>
-          </summary>
-          <ListControls list={list} />
-        </details>
-      )}
+
       {!online && (
         <small>
           Неактуальные данные
@@ -804,6 +827,13 @@ export function useCorrectionIntent() {
   const state = useContext(storage);
   return state?.intent?.mode === 'corrections' ? state.intent : undefined;
 }
+const savingDraftLabel = 'Сохранение…';
+const draftTime = new Intl.DateTimeFormat('ru-RU', {
+  timeZone: 'Europe/Minsk',
+  hour: '2-digit',
+  minute: '2-digit',
+});
+
 export function PostingForm({
   initialFields,
   confirmLabel = 'Провести',
@@ -834,7 +864,21 @@ export function PostingForm({
   const [draft, setDraft] = useState<Draft>();
   const [legacy, setLegacy] = useState(false);
   const [ready, setReady] = useState(false);
-  const [draftStatus, setDraftStatus] = useState('');
+  const [draftStatus, setDraftStatus] = useState<
+    string | { savedAt: number; manual?: boolean }
+  >('');
+  const lastSave = useRef(0);
+  const saving = draftStatus === savingDraftLabel;
+  const justSaved = typeof draftStatus === 'object' && draftStatus.manual;
+  useEffect(() => {
+    if (typeof draftStatus === 'string' || !draftStatus.manual) return;
+    const timer = window.setTimeout(() => {
+      setDraftStatus((current) =>
+        current === draftStatus ? { savedAt: draftStatus.savedAt } : current,
+      );
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [draftStatus]);
   const writer = useRef(new DraftWriter());
   const fields = useRef<DraftFields>([]);
   const formContainer = useRef<HTMLElement>(null);
@@ -873,7 +917,9 @@ export function PostingForm({
         setDraftStatus(
           value.state === 'conflict'
             ? 'Требует исправления'
-            : 'Черновик на устройстве',
+            : value.pending
+              ? 'Проверяем статус операции'
+              : { savedAt: value.updatedAt },
         );
       })
       .catch(() => {
@@ -888,28 +934,34 @@ export function PostingForm({
   }, [mode, draftMode, userId, setIntent]);
   async function store(
     form?: HTMLFormElement,
-    state: Draft['state'] = 'draft',
+    source: Draft['state'] | 'manual' = 'draft',
     pending?: Intent,
   ) {
     if (!userId) return true;
-    if (form) fields.current = formFields(form);
+    const request = ++lastSave.current;
+    const manual = source === 'manual';
+    const state = manual ? 'draft' : source;
+    if (manual) setDraftStatus(savingDraftLabel);
     try {
-      await writer.current.save(
+      if (form) fields.current = formFields(form);
+      const savedAt = await writer.current.save(
         userId,
         draftMode,
         fields.current,
         state,
         pending && { ...pending, uncertain: true },
       );
+      if (request !== lastSave.current) return true;
       setDraftStatus(
         state === 'conflict'
           ? 'Требует исправления'
           : state === 'pending'
             ? 'Проверяем статус операции'
-            : 'Черновик на устройстве',
+            : { savedAt, manual },
       );
       return true;
     } catch (reason) {
+      if (request !== lastSave.current) return false;
       setDraftStatus(
         reason instanceof DraftConflict ? reason.message : storageFailure,
       );
@@ -1095,6 +1147,22 @@ export function PostingForm({
                 Новая операция
               </button>
             )}
+            {mode === 'receipts' && posted.balances[0] && (
+              <Link
+                className="button secondary"
+                to={'/production/new?batchId=' + posted.balances[0].batchId}
+              >
+                Отправить в печь
+              </Link>
+            )}
+            {mode === 'drying' && posted.balances[1] && (
+              <Link
+                className="button"
+                to={'/packing/new?productId=' + posted.balances[1].batchId}
+              >
+                Фасовать
+              </Link>
+            )}
             <Link className="button secondary" to={journalUrl[mode]}>
               {mode === 'production'
                 ? 'Перейти в печь'
@@ -1104,6 +1172,12 @@ export function PostingForm({
             </Link>
           </div>
         </section>
+      )}
+      {draft && initialFields && !posted && !intent && (
+        <p role="status">
+          Открыт сохранённый черновик. Проверьте выбранные позиции перед
+          продолжением.
+        </p>
       )}
       {!posted && (!userId || ready) && (
         <section
@@ -1137,15 +1211,28 @@ export function PostingForm({
                   userId && (
                     <button
                       type="button"
-                      className="secondary"
-                      onClick={() =>
+                      className="secondary save-draft"
+                      disabled={saving}
+                      aria-busy={saving}
+                      aria-live="polite"
+                      data-saved={justSaved || undefined}
+                      onClick={(event) =>
                         void store(
-                          formContainer.current?.querySelector('form') ??
-                            undefined,
+                          event.currentTarget.form ?? undefined,
+                          'manual',
                         )
                       }
                     >
-                      Сохранить черновик
+                      {saving ? (
+                        savingDraftLabel
+                      ) : justSaved ? (
+                        <>
+                          <Check size={16} aria-hidden="true" />
+                          Сохранено
+                        </>
+                      ) : (
+                        'Сохранить черновик'
+                      )}
                     </button>
                   )
                 }
@@ -1182,10 +1269,25 @@ export function PostingForm({
           </DraftAccess.Provider>
         </section>
       )}
-      {draftStatus && (
-        <p role={draftStatus === storageFailure ? 'alert' : 'status'}>
-          {draftStatus}
+      {typeof draftStatus === 'object' ? (
+        <p className="draft-saved" role="status">
+          <Check size={16} aria-hidden="true" />
+          <span>
+            Черновик сохранён в{' '}
+            <time dateTime={new Date(draftStatus.savedAt).toISOString()}>
+              {draftTime.format(draftStatus.savedAt)}
+            </time>
+          </span>
         </p>
+      ) : (
+        draftStatus && (
+          <p
+            className={saving ? 'draft-saved' : undefined}
+            role={draftStatus === storageFailure ? 'alert' : 'status'}
+          >
+            {saving ? 'Сохранение на устройстве…' : draftStatus}
+          </p>
+        )
       )}
       {draft &&
         Date.now() - draft.updatedAt > draftLifetime &&
@@ -1195,7 +1297,7 @@ export function PostingForm({
             отправкой.{' '}
             <button
               type="button"
-              className="secondary"
+              className="cancel-action"
               onClick={() => {
                 void writer.current
                   .clear()
@@ -1219,14 +1321,36 @@ export function PostingForm({
               ? 'Проверяем статус операции'
               : 'Подтвердите проведение'}
           </h2>
-          <p className="document-comparison">{intent.summary}</p>
+          <div
+            className={
+              'document-comparison' + (mode === 'corrections' ? ' compare' : '')
+            }
+          >
+            {intent.summary.split('\n').map((line, i) => (
+              <div
+                key={i}
+                className={
+                  /^(Было:|→ Стало:|Итого|Причина:|Остатки)/.test(line)
+                    ? 'comparison-heading'
+                    : undefined
+                }
+              >
+                {line}{' '}
+              </div>
+            ))}
+          </div>
           {intent.uncertain && (
-            <p>Повтор использует исходные данные и тот же ключ операции.</p>
+            <p>
+              Сначала проверим, был ли документ проведён. Повторно заполнять
+              форму не нужно.
+            </p>
           )}
           <div className="form-actions">
             <button
               className={
-                confirmLabel === 'Подтвердить отмену' ? 'danger' : undefined
+                !intent.uncertain && confirmLabel === 'Подтвердить отмену'
+                  ? 'danger'
+                  : undefined
               }
               disabled={busy || !online}
               onClick={() => void send()}
@@ -1468,7 +1592,7 @@ export function PostStock({ mode }: { mode: 'receipts' | 'production' }) {
     setPreselected(undefined);
     if (!sourceId) return;
     let active = true;
-    void api<Batch>(`/batches/${sourceId}`)
+    void api<Batch>(`/batches/${encodeURIComponent(sourceId)}`)
       .then((batch) => {
         if (active && batch.kind === 'RAW' && batch.status !== 'CONSUMED')
           setPreselected(batch);
@@ -1485,7 +1609,6 @@ export function PostStock({ mode }: { mode: 'receipts' | 'production' }) {
     <PostingForm
       mode={mode}
       title={raw ? 'Приём сырья' : 'Отправить в печь'}
-      note="Дата проведения — текущий день по Минску."
       prepare={async (values) => {
         const first = weight(values, 'weight');
         if (!raw) {
@@ -1539,7 +1662,13 @@ export function PostStock({ mode }: { mode: 'receipts' | 'production' }) {
   );
 }
 
-export function DraftText({ name }: { name: string }) {
+export function DraftText({
+  name,
+  onValue,
+}: {
+  name: string;
+  onValue?: (s: string) => void;
+}) {
   const value = new URLSearchParams(useContext(DraftInput)).get(name) ?? '';
   return (
     <input
@@ -1547,6 +1676,7 @@ export function DraftText({ name }: { name: string }) {
       inputMode="decimal"
       required
       maxLength={16}
+      onChange={onValue ? (e) => onValue(e.target.value) : undefined}
       defaultValue={value}
     />
   );

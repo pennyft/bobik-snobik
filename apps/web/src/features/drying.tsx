@@ -1,10 +1,23 @@
 import { useContext, useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import { kg, productionWeightError } from '@bobik/shared/weight';
+import { mass } from './shipment';
+import {
+  kg,
+  productionWeightError,
+  weightSchema,
+  weightInGrams,
+  normalizeWeightInput,
+} from '@bobik/shared/weight';
 import { api, type Page } from '../lib/api';
-import { DraftAccess, readDraft, clearDraft, type Draft } from '../lib/drafts';
+import {
+  DraftInput,
+  DraftAccess,
+  readDraft,
+  clearDraft,
+  type Draft,
+} from '../lib/drafts';
 import { DataTable, SectionHeading } from '../components/workspace';
-import { ListControls, useList } from './access/admin';
+import { ListControls, ListPagination, useList } from './access/admin';
 import { field, message, RequiredField } from './access/forms';
 import {
   BatchNumber,
@@ -35,11 +48,13 @@ const finishPath = (id: string) =>
 export function Oven({ canPost, admin }: { canPost: boolean; admin: boolean }) {
   const [params] = useSearchParams();
   const batch = params.get('batchId');
-  const list = useList<Load>(
-    '/oven-loads?sort=desc' +
-      (batch ? '&batchId=' + encodeURIComponent(batch) : ''),
-  );
-  const current = list.result as (Page<Load> & { weight: string }) | undefined;
+  const history =
+    params.get('view') === 'history' ||
+    params.has('dateFrom') ||
+    params.has('dateTo');
+  const target = batch
+    ? '/production?batchId=' + encodeURIComponent(batch)
+    : '/production';
   return (
     <>
       <SectionHeading
@@ -52,6 +67,42 @@ export function Oven({ canPost, admin }: { canPost: boolean; admin: boolean }) {
           )
         }
       />
+      <nav aria-label="Сушка" className="tabs">
+        <Link aria-current={!history} to={target}>
+          Активные загрузки
+        </Link>
+        <Link
+          aria-current={history}
+          to={target + (batch ? '&' : '?') + 'view=history'}
+        >
+          История выпуска
+        </Link>
+      </nav>
+      {history ? (
+        <ProductionHistory admin={admin} />
+      ) : (
+        <ActiveLoads canPost={canPost} admin={admin} batch={batch} />
+      )}
+    </>
+  );
+}
+function ActiveLoads({
+  canPost,
+  admin,
+  batch,
+}: {
+  canPost: boolean;
+  admin: boolean;
+  batch: string | null;
+}) {
+  const list = useList<Load>(
+    '/oven-loads?sort=desc' +
+      (batch ? '&batchId=' + encodeURIComponent(batch) : ''),
+  );
+  const current = list.result as (Page<Load> & { weight: string }) | undefined;
+  return (
+    <>
+      {batch && <Link to="/production">Все загрузки</Link>}
       {current && (
         <p role="status">
           {list.search || batch ? 'По фильтру' : 'Всего в печи'}:{' '}
@@ -60,6 +111,7 @@ export function Oven({ canPost, admin }: { canPost: boolean; admin: boolean }) {
       )}
       <ListControls list={list} />
       <DataTable
+        layout="oven"
         label="Загрузки в печи"
         rows={current?.items ?? []}
         identify={(row) => row.id}
@@ -75,16 +127,6 @@ export function Oven({ canPost, admin }: { canPost: boolean; admin: boolean }) {
           { label: 'Вес', cell: (row) => <strong>{kg(row.weight)}</strong> },
           { label: 'Загружено', cell: timestamp },
           { label: 'Сотрудник', cell: (row) => row.actor },
-          ...(admin
-            ? [
-                {
-                  label: 'Действия',
-                  cell: (row: Load) => (
-                    <CorrectionActions id={row.operationId} />
-                  ),
-                },
-              ]
-            : []),
           {
             label: 'Сушка',
             cell: (row) =>
@@ -98,9 +140,19 @@ export function Oven({ canPost, admin }: { canPost: boolean; admin: boolean }) {
                 row.productName
               ),
           },
+          ...(admin
+            ? [
+                {
+                  label: 'Действия',
+                  cell: (row: Load) => (
+                    <CorrectionActions id={row.operationId} />
+                  ),
+                },
+              ]
+            : []),
         ]}
       />
-      <ProductionHistory admin={admin} />
+      <ListPagination list={list} />
     </>
   );
 }
@@ -177,7 +229,7 @@ export function FinishDrying() {
           )}
           {savedDraft && !savedDraft.pending && (
             <button
-              className="secondary"
+              className="cancel-action"
               onClick={async () => {
                 if (
                   !window.confirm(
@@ -264,10 +316,35 @@ export function FinishDrying() {
         <br />
         Сушёная продукция: <strong>{load.productName}</strong>
       </p>
-      <RequiredField label="Вес выпуска, кг">
-        <DraftText name="output" />
-      </RequiredField>
+      <Yield loaded={load.weight} />
       <BatchNumber manual />
     </PostingForm>
+  );
+}
+function Yield({ loaded }: { loaded: string }) {
+  const draft = useContext(DraftInput);
+  const [value, setValue] = useState(
+    () => new URLSearchParams(draft).get('output') ?? '',
+  );
+  const parsed = weightSchema.safeParse(normalizeWeightInput(value.trim()));
+  const error = parsed.success
+    ? productionWeightError(loaded, parsed.data)
+    : undefined;
+  return (
+    <>
+      <RequiredField label="Вес выпуска, кг">
+        <DraftText name="output" onValue={setValue} />
+      </RequiredField>
+      {parsed.success &&
+        (error ? (
+          <small className="error" role="status">
+            {error}
+          </small>
+        ) : (
+          <small role="status">
+            Усушка · {mass(weightInGrams(loaded) - weightInGrams(parsed.data))}
+          </small>
+        ))}
+    </>
   );
 }

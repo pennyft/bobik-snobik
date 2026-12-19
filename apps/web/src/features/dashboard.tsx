@@ -2,15 +2,13 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router';
 import {
   ArrowRight,
-  ClipboardList,
+  PackagePlus,
+  ArrowUpRight,
   Factory,
   History,
-  Layers3,
   MinusSquare,
   Plus,
-  Settings2,
   Truck,
-  UsersRound,
 } from 'lucide-react';
 import {
   DataTable,
@@ -18,7 +16,9 @@ import {
   SectionHeading,
 } from '../components/workspace';
 import { api, type Page, type Role } from '../lib/api';
-import { displayDate, kg, type Batch } from './inventory';
+import { weightInGrams } from '@bobik/shared/weight';
+import { mass } from './shipment';
+import { displayDate, kg } from './inventory';
 import { message } from './access/forms';
 
 const headings: Record<Role, string> = {
@@ -34,14 +34,15 @@ const names: Record<string, string> = {
   PRODUCTION: 'Выпуск',
   SHIPMENT: 'Отгрузка',
   WRITE_OFF: 'Списание',
-  CORRECTION: 'Сторно',
+  CORRECTION: 'Исправление',
 };
 const receipt = { to: '/raw-batches/new', label: 'Приём сырья', icon: Plus };
 const production = {
-  to: '/production',
-  label: 'В печи',
+  to: '/production/new',
+  label: 'Загрузить печь',
   icon: Factory,
 };
+const packing = { to: '/packing/new', label: 'Фасовать', icon: PackagePlus };
 const shipment = {
   to: '/shipments/new',
   label: 'Создать отгрузку',
@@ -52,42 +53,13 @@ const writeOff = {
   label: 'Списание',
   icon: MinusSquare,
 };
-const productStock = {
-  to: '/product-batches',
-  label: 'Проверить остатки',
-  icon: Layers3,
-};
-const shippingHistory = {
-  to: '/shipments',
-  label: 'История отгрузок',
-  icon: History,
-};
-const reports = {
-  to: '/reports',
-  label: 'Сформировать отчёт',
-  icon: ClipboardList,
-};
-const correction = {
-  to: '/admin/corrections',
-  label: 'Корректировка',
-  icon: History,
-};
-const backdate = {
-  to: '/admin/operations/new',
-  label: 'Задняя дата',
-  icon: ClipboardList,
-};
-const users = { to: '/admin/users', label: 'Сотрудники', icon: UsersRound };
-const directories = {
-  to: '/admin/directories',
-  label: 'Справочники',
-  icon: Settings2,
-};
-
+const journal = { to: '/shipments', label: 'Все отгрузки', icon: History };
 function usePreview<T>(path: string) {
   const [revision, setRevision] = useState(0);
   const [state, setState] = useState<{
     path: string;
+    total?: number;
+    weight?: string;
     items?: T[];
     error?: string;
   }>();
@@ -95,7 +67,7 @@ function usePreview<T>(path: string) {
     let current = true;
     void api<Page<T>>(path)
       .then((data) => {
-        if (current) setState({ path, items: data.items });
+        if (current) setState({ path, ...data });
       })
       .catch((reason) => {
         if (current) setState({ path, error: message(reason) });
@@ -139,47 +111,126 @@ function PreviewNotice({
   return null;
 }
 
-function StockPreview({ kind }: { kind: Batch['kind'] }) {
-  const raw = kind === 'RAW';
-  const title = raw ? 'Остатки сырья' : 'Остатки продукции';
-  const to = raw ? '/raw-batches' : '/product-batches';
-  const status = usePreview<Batch>(
-    raw
-      ? '/raw-stock?pageSize=5'
-      : `/batches?kind=${kind}&available=true&sort=desc&pageSize=5`,
+type Load = {
+  id: string;
+  name: string;
+  number: string;
+  weight: string;
+  productId?: string;
+};
+function StockLine({
+  to,
+  title,
+  path,
+  packed = false,
+}: {
+  to: string;
+  title: string;
+  path: string;
+  packed?: boolean;
+}) {
+  const data = usePreview<{ quantity: string; packs: string }>(
+    path + 'pageSize=100',
   );
+  const rows = data.items;
+  const total = !rows
+    ? '…'
+    : rows.length !== data.total
+      ? data.total + ' поз.'
+      : packed
+        ? rows
+            .reduce((s, x) => s + BigInt(x.packs), 0n)
+            .toLocaleString('ru-RU') + ' пач.'
+        : mass(rows.reduce((s, x) => s + weightInGrams(x.quantity), 0n));
+  return data.error ? (
+    <PreviewNotice status={data} empty="" />
+  ) : (
+    <Link to={to}>
+      <span>{title}</span>
+      <strong>{total}</strong>
+      <ArrowUpRight size={16} />
+    </Link>
+  );
+}
+function DeliveryLinks() {
+  const pending = usePreview('/shipments?status=SHIPPED&pageSize=1');
   return (
-    <section className="stock-column">
-      <div className="panel-heading">
-        <h2>{title}</h2>
-        <Link to={to}>
-          Все позиции <ArrowRight size={15} aria-hidden="true" />
-        </Link>
-      </div>
-      <PreviewNotice
-        status={status}
-        empty="Партий с доступным остатком пока нет."
-      />
-      <ul className="stock-preview">
-        {status.items?.map((batch) => (
-          <li key={batch.id}>
-            <Link
-              to={
-                raw
-                  ? to + '?search=' + encodeURIComponent(batch.name)
-                  : `${to}/${batch.id}`
-              }
-            >
-              <span>{batch.name}</span>
-              <strong className="numeric">{kg(batch.quantity)}</strong>
-            </Link>
-          </li>
-        ))}
-      </ul>
-    </section>
+    <div className="delivery-links">
+      <h2>Доставка</h2>
+      <Link to="/shipments?status=SHIPPED">
+        <span>Ждут подтверждения</span>
+        {pending.total !== undefined && <strong>{pending.total}</strong>}
+        <ArrowRight size={17} aria-hidden="true" />
+      </Link>
+      <Link to="/shipments?status=DELIVERED">
+        <span>Доставлено</span>
+        <ArrowRight size={17} aria-hidden="true" />
+      </Link>
+      {pending.error && <PreviewNotice status={pending} empty="" />}
+    </div>
   );
 }
 
+function Warehouse({ showDelivery }: { showDelivery: boolean }) {
+  const oven = usePreview<Load>('/oven-loads?sort=desc&pageSize=3');
+  return (
+    <section className="dashboard-panel warehouse-home">
+      {showDelivery && <DeliveryLinks />}
+      <div>
+        <h2>На складе</h2>
+        <StockLine title="Сырьё" path="/raw-stock?" to="/raw-batches" />
+        <Link to="/production">
+          <span>В печи</span>
+          <strong>{oven.weight ? kg(oven.weight) : '—'}</strong>
+          <ArrowUpRight size={16} />
+        </Link>
+        <StockLine
+          title="Высушено"
+          path="/batches?kind=PRODUCT&available=true&"
+          to="/product-batches"
+        />
+        <StockLine
+          title="Готовая продукция"
+          path="/packed-stock?"
+          to="/packed-stock"
+          packed
+        />
+      </div>
+      <div>
+        <h2>
+          Активные загрузки{' '}
+          {oven.total !== undefined && <small>· {oven.total}</small>}
+        </h2>
+        <PreviewNotice status={oven} empty="Активных загрузок нет" />
+        {oven.items?.map((row) => (
+          <Link
+            key={row.id}
+            to={
+              row.productId
+                ? '/production/finish?ovenId=' + row.id
+                : '/production'
+            }
+          >
+            <span>
+              {row.name}
+              <small>
+                {row.number} ·{' '}
+                {row.productId ? 'Завершить сушку' : 'Нет соответствия'}
+              </small>
+            </span>
+            <strong>{kg(row.weight)}</strong>
+            <ArrowRight size={16} />
+          </Link>
+        ))}
+        {(oven.total ?? 0) > 3 && (
+          <Link to="/production">
+            Все загрузки <ArrowRight size={16} />
+          </Link>
+        )}
+      </div>
+    </section>
+  );
+}
 type Operation = {
   operationId: string;
   kind?: string;
@@ -188,6 +239,7 @@ type Operation = {
   effectiveDate: string;
   customerSnapshot?: string;
   reversedBy?: unknown;
+  status?: string;
 };
 function Recent({ sales }: { sales: boolean }) {
   const target = sales ? '/shipments' : '/admin/corrections';
@@ -210,6 +262,7 @@ function Recent({ sales }: { sales: boolean }) {
       <DataTable
         rows={status.items ?? []}
         identify={(row) => row.operationId}
+        layout="recent"
         label={title}
         columns={[
           {
@@ -226,7 +279,7 @@ function Recent({ sales }: { sales: boolean }) {
               <Link
                 to={
                   sales
-                    ? `/shipments?search=${encodeURIComponent(row.number)}`
+                    ? `/shipments?document=${encodeURIComponent(row.number)}`
                     : `/admin/corrections?operationId=${row.operationId}`
                 }
               >
@@ -236,6 +289,15 @@ function Recent({ sales }: { sales: boolean }) {
           },
           ...(sales
             ? [
+                {
+                  label: 'Доставка',
+                  cell: (row: Operation) =>
+                    row.reversedBy
+                      ? 'Отменена'
+                      : row.status === 'DELIVERED'
+                        ? 'Доставлено'
+                        : 'Ожидает',
+                },
                 {
                   label: 'Получатель',
                   cell: (row: Operation) => row.customerSnapshot,
@@ -257,25 +319,10 @@ function Recent({ sales }: { sales: boolean }) {
 export function Dashboard({ role }: { role: Role; roles: Role[] }) {
   const actions =
     role === 'A'
-      ? [
-          receipt,
-          production,
-          shipment,
-          writeOff,
-          reports,
-          correction,
-          backdate,
-          users,
-          directories,
-        ]
+      ? [receipt, production, packing, shipment, writeOff]
       : role === 'P'
-        ? [receipt, production, writeOff, productStock]
-        : [
-            shipment,
-            writeOff,
-            { ...productStock, to: '/packed-stock' },
-            shippingHistory,
-          ];
+        ? [receipt, production, packing, writeOff]
+        : [shipment, writeOff, journal];
   const [primary, ...shortcuts] = actions;
   return (
     <div className={`dashboard dashboard-${role}`}>
@@ -288,10 +335,22 @@ export function Dashboard({ role }: { role: Role; roles: Role[] }) {
           <NavigationTile key={action.to} {...action} />
         ))}
       </div>
-      <div className="dashboard-stock dashboard-panel">
-        {role !== 'S' && <StockPreview kind="RAW" />}
-        <StockPreview kind="PRODUCT" />
-      </div>
+      {role === 'S' ? (
+        <section className="dashboard-panel warehouse-home">
+          <div>
+            <h2>К отгрузке</h2>
+            <StockLine
+              title="Готовая продукция"
+              path="/packed-stock?"
+              to="/packed-stock"
+              packed
+            />
+          </div>
+          <DeliveryLinks />
+        </section>
+      ) : (
+        <Warehouse showDelivery={role === 'A'} />
+      )}
       {role === 'A' && <Recent sales={false} />}
       {role === 'S' && <Recent sales />}
     </div>

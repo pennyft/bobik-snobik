@@ -1,11 +1,19 @@
-import { useContext, useState } from 'react';
-import { Link } from 'react-router';
+import { useContext, useState, useEffect } from 'react';
+import { ChevronDown, History, PackageMinus, Truck } from 'lucide-react';
+import { api } from '../lib/api';
+import { message } from './access/forms';
+import { Link, useSearchParams } from 'react-router';
 import { kg } from '@bobik/shared/weight';
-import { DraftInput } from '../lib/drafts';
+import { DraftInput, type DraftFields } from '../lib/drafts';
 import { DataTable, SectionHeading } from '../components/workspace';
-import { ListControls, useList } from './access/admin';
+import { ListControls, ListPagination, useList } from './access/admin';
 import { field, RequiredField } from './access/forms';
-import { PostingForm, Picker, CorrectionActions } from './inventory';
+import {
+  type Batch,
+  PostingForm,
+  Picker,
+  CorrectionActions,
+} from './inventory';
 import { ProductLines, checkPacking, mass, packPreview } from './shipment';
 
 type Stock = {
@@ -63,8 +71,18 @@ export function PackedStock({
   canPack: boolean;
   canWriteBulk: boolean;
 }) {
-  const stock = useList<Stock>('/packed-stock');
-  const history = useList<PackDoc>('/packing?sort=desc');
+  const [params] = useSearchParams();
+  const archive = params.get('view') === 'history';
+  const article = params.get('search');
+  const stock = useList<Stock>(
+    '/packed-stock' + (article ? '?search=' + encodeURIComponent(article) : ''),
+    !archive,
+  );
+  const history = useList<PackDoc>(
+    '/packing?sort=desc' +
+      (article ? '&search=' + encodeURIComponent(article) : ''),
+    archive,
+  );
   return (
     <>
       <SectionHeading
@@ -72,7 +90,11 @@ export function PackedStock({
         action={
           <div className="toolbar">
             {canPack && (
-              <Link to="/packing/new" className="button">
+              <Link
+                state={{ fromList: '/packed-stock' }}
+                to="/packing/new"
+                className="button"
+              >
                 Фасовать
               </Link>
             )}
@@ -82,127 +104,250 @@ export function PackedStock({
           </div>
         }
       />
-      <ListControls list={stock} />
-      <DataTable
-        label="Остатки готовой продукции"
-        rows={stock.result?.items ?? []}
-        identify={(row) => row.id}
-        columns={[
-          {
-            label: 'Товар',
-            cell: (r) => (
-              <>
-                <strong>{r.name}</strong>
-                {r.brand && <small className="cell-note">{r.brand}</small>}
-                {!r.active && <small className="cell-note">В архиве</small>}
-              </>
-            ),
-          },
-          { label: 'Артикул', cell: (r) => r.article },
-          { label: 'Вид продукции', cell: (r) => r.product },
-          { label: 'Фасовка', cell: (r) => r.packGrams + ' г' },
-          {
-            label: 'В наличии',
-            cell: (r) => <strong className="numeric">{r.packs} пач.</strong>,
-          },
-          {
-            label: 'Общий вес',
-            cell: (r) => <span className="numeric">{kg(r.weight)}</span>,
-          },
-        ]}
-      />
-      <div className="toolbar">
-        <Link to="/product-batches">Остатки без упаковки</Link>
-        {canWriteBulk && (
-          <Link to="/write-offs/new?defect=1">Списать брак в кг</Link>
-        )}
+      <div className="tabs">
+        <Link to="/packed-stock" aria-current={!archive}>
+          Остатки
+        </Link>
+        <Link to="?view=history" aria-current={archive}>
+          {canPack ? 'История фасовки и брака' : 'Списания пачек'}
+        </Link>
       </div>
-      <h2>{canPack ? 'История фасовки и списаний пачек' : 'Списания пачек'}</h2>
-      <ListControls list={history} />
-      <DataTable
-        label="Документы по готовой продукции"
-        rows={history.result?.items ?? []}
-        identify={(r) => r.id}
-        columns={[
-          {
-            label: 'Документ',
-            cell: (r) => (
-              <>
-                <strong>{r.number}</strong>
-                <small className="cell-note">
-                  {r.kind === 'PACKING' ? 'Фасовка' : 'Списание пачек'}
-                </small>
-                {new Date(r.createdAt).toLocaleString('ru-RU', {
-                  timeZone: 'Europe/Minsk',
-                })}
-                <small className="cell-note">{r.actor}</small>
-                {admin && <CorrectionActions id={r.id} />}
-              </>
-            ),
-          },
-          {
-            label: 'Состав',
-            cell: (r) => (
-              <ul className="table-lines">
-                {r.items.map((x) => (
-                  <li key={x.skuId}>
-                    {x.productSnapshot} · {x.article} · {x.skuName}
-                    {x.brand ? ' · ' + x.brand : ''} · {x.packGrams} г
-                    {x.goodPacks > 0 && (
-                      <div>
-                        Годных {x.goodPacks} пач. ·{' '}
-                        {mass(BigInt(x.goodPacks) * BigInt(x.packGrams))}
-                      </div>
-                    )}
-                    {x.badPacks > 0 && (
-                      <div>
-                        Брак {x.badPacks} пач. ·{' '}
-                        {mass(BigInt(x.badPacks) * BigInt(x.packGrams))}
-                      </div>
-                    )}
-                    {x.wasteKg !== '0.000' && (
-                      <div>Брак без упаковки · {kg(x.wasteKg)}</div>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            ),
-          },
-          {
-            label: 'Брак',
-            cell: (r) =>
-              r.lossKg === '0.000' ? (
-                '—'
-              ) : (
-                <>
-                  {kg(r.lossKg)}
-                  <small className="cell-note">{r.reason}</small>
-                </>
-              ),
-          },
-          {
-            label: 'Итог',
-            cell: (r) =>
-              r.kind === 'PACKING' ? (
-                <>
-                  <strong>Годных {kg(r.goodKg)}</strong>
-                  <div>Расход {kg(r.usedKg)}</div>
-                </>
-              ) : (
-                'Списано ' + kg(r.lossKg)
-              ),
-          },
-        ]}
-      />
+      {!archive ? (
+        <>
+          <ListControls list={stock} placeholder="Название или артикул" />
+          <DataTable
+            layout="packed"
+            label="Остатки готовой продукции"
+            rows={stock.result?.items ?? []}
+            identify={(row) => row.id}
+            columns={[
+              {
+                label: 'Товар',
+                cell: (r) => (
+                  <>
+                    <strong>{r.name}</strong>
+                    <small className="cell-note">
+                      Арт. {r.article} ·{' '}
+                      <span className="numeric">{r.packGrams} г</span>
+                    </small>
+                    {r.brand && <small className="cell-note">{r.brand}</small>}
+                    {!r.active && <small className="cell-note">В архиве</small>}
+                  </>
+                ),
+              },
+
+              { label: 'Вид продукции', cell: (r) => r.product },
+
+              {
+                label: 'В наличии',
+                cell: (r) => (
+                  <strong className="numeric">{r.packs} пач.</strong>
+                ),
+              },
+              {
+                label: 'Общий вес',
+                cell: (r) => <span className="numeric">{kg(r.weight)}</span>,
+              },
+              {
+                label: 'Действия',
+                cell: (r) => (
+                  <details className="row-actions stock-actions">
+                    <summary>
+                      Действия <ChevronDown size={18} aria-hidden="true" />
+                    </summary>
+                    <div className="stock-links">
+                      {canWriteBulk && (
+                        <Link
+                          to={'/shipments/new?skuId=' + r.id}
+                          state={{ fromList: '/packed-stock' }}
+                        >
+                          <Truck size={17} aria-hidden="true" /> Отгрузить
+                        </Link>
+                      )}
+                      <Link to={'/pack-write-offs/new?skuId=' + r.id}>
+                        <PackageMinus size={17} aria-hidden="true" /> Списать
+                        брак
+                      </Link>
+                      <Link
+                        to={
+                          '?view=history&search=' +
+                          encodeURIComponent(r.article)
+                        }
+                      >
+                        <History size={17} aria-hidden="true" /> История
+                      </Link>
+                    </div>
+                  </details>
+                ),
+              },
+            ]}
+          />
+          <ListPagination list={stock} />
+          <div className="toolbar">
+            <Link to="/product-batches">Остатки без упаковки</Link>
+            {canWriteBulk && (
+              <Link to="/write-offs/new?defect=1">Списать брак в кг</Link>
+            )}
+          </div>
+        </>
+      ) : (
+        <>
+          <ListControls list={history} />
+          <DataTable
+            label="Документы по готовой продукции"
+            rows={history.result?.items ?? []}
+            identify={(r) => r.id}
+            columns={[
+              {
+                label: 'Документ',
+                cell: (r) => (
+                  <>
+                    <strong>{r.number}</strong>
+                    <small className="cell-note">
+                      {r.kind === 'PACKING' ? 'Фасовка' : 'Списание пачек'}
+                    </small>
+                    {new Date(r.createdAt).toLocaleString('ru-RU', {
+                      timeZone: 'Europe/Minsk',
+                    })}
+                    <small className="cell-note">{r.actor}</small>
+                    {admin && <CorrectionActions id={r.id} />}
+                  </>
+                ),
+              },
+              {
+                label: 'Состав',
+                cell: (r) => (
+                  <ul className="table-lines">
+                    {r.items.map((x) => (
+                      <li key={x.skuId}>
+                        {x.productSnapshot} · {x.article} · {x.skuName}
+                        {x.brand ? ' · ' + x.brand : ''} · {x.packGrams} г
+                        {x.goodPacks > 0 && (
+                          <div>
+                            Годных {x.goodPacks} пач. ·{' '}
+                            {mass(BigInt(x.goodPacks) * BigInt(x.packGrams))}
+                          </div>
+                        )}
+                        {x.badPacks > 0 && (
+                          <div>
+                            Брак {x.badPacks} пач. ·{' '}
+                            {mass(BigInt(x.badPacks) * BigInt(x.packGrams))}
+                          </div>
+                        )}
+                        {x.wasteKg !== '0.000' && (
+                          <div>Брак без упаковки · {kg(x.wasteKg)}</div>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                ),
+              },
+              {
+                label: 'Брак',
+                cell: (r) =>
+                  r.lossKg === '0.000' ? (
+                    '—'
+                  ) : (
+                    <>
+                      {kg(r.lossKg)}
+                      <small className="cell-note">{r.reason}</small>
+                    </>
+                  ),
+              },
+              {
+                label: 'Итог',
+                cell: (r) =>
+                  r.kind === 'PACKING' ? (
+                    <>
+                      <strong>Годных {kg(r.goodKg)}</strong>
+                      <div>Расход {kg(r.usedKg)}</div>
+                    </>
+                  ) : (
+                    'Списано ' + kg(r.lossKg)
+                  ),
+              },
+            ]}
+          />
+          <ListPagination list={history} />
+        </>
+      )}
     </>
   );
 }
+
+// Передаём в форму только актуальный снимок. Сохранённый черновик имеет приоритет.
+export function usePreset(
+  mode: 'packing' | 'shipments' | 'pack-write-offs',
+  enabled = true,
+) {
+  const [params] = useSearchParams();
+  const id = enabled
+    ? params.get(mode === 'packing' ? 'productId' : 'skuId')
+    : null;
+  const [data, setData] = useState<{
+    id: string;
+    fields?: DraftFields;
+    error?: string;
+  }>();
+  useEffect(() => {
+    if (!id) return;
+    let active = true;
+    async function read(key: string): Promise<DraftFields> {
+      if (mode === 'packing') {
+        const batch = await api<Batch>('/batches/' + encodeURIComponent(key));
+        if (batch.kind !== 'PRODUCT')
+          throw Error('Выберите высушенную продукцию');
+        return [
+          ['shipmentRow', '0'],
+          ['product-0', batch.id],
+          ['product-0Label', batch.name],
+          ['quantity-0', batch.quantity],
+        ];
+      }
+      const item = (
+        await api<{ items: Stock[] }>(
+          '/packed-stock?skuId=' + encodeURIComponent(key),
+        )
+      ).items.find((x) => x.id === key);
+      if (!item)
+        throw Error('Товара уже нет на складе. Выберите другую позицию.');
+      const suffix = mode === 'shipments' ? '-0' : '';
+      const fields: DraftFields = [
+        ['sku' + suffix, item.id],
+        ['sku' + suffix + 'Label', title(item)],
+        ['version' + suffix, item.version],
+        ['grams' + suffix, String(item.packGrams)],
+        ['quantity' + suffix, item.packs],
+      ];
+      if (suffix) fields.push(['shipmentRow', '0'], ['shipmentV12', '1']);
+      return fields;
+    }
+    void read(id)
+      .then((fields) => {
+        if (active) setData({ id, fields });
+      })
+      .catch((e) => {
+        if (active) setData({ id, error: message(e) });
+      });
+    return () => {
+      active = false;
+    };
+  }, [id, mode]);
+  return {
+    loading: !!id && data?.id !== id,
+    fields: data?.id === id ? data?.fields : undefined,
+    error: data?.id === id ? data?.error : undefined,
+  };
+}
 export function Packing() {
+  const preset = usePreset('packing');
+  if (preset.loading) return <p role="status">Проверяем остаток…</p>;
   return (
     <PostingForm
+      initialFields={preset.fields}
       mode="packing"
       title="Фасовка"
-      note="В браке укажите только потери при этой фасовке. Учитывайте каждую потерю один раз."
+      note={preset.error}
       prepare={checkPacking}
       confirmLabel="Провести фасовку"
     >
@@ -278,11 +423,14 @@ export function ScrapFields() {
   );
 }
 export function PackScrap() {
+  const preset = usePreset('pack-write-offs');
+  if (preset.loading) return <p role="status">Проверяем остаток…</p>;
   return (
     <PostingForm
       title="Списать брак в пачках"
       mode="pack-write-offs"
-      note="Для пачек, которые уже поступили на склад готовой продукции."
+      note={preset.error}
+      initialFields={preset.fields}
       confirmLabel="Списать пачки"
       prepare={async (values) => {
         const packs = Number(field(values, 'packs'));

@@ -251,10 +251,13 @@ function App() {
           <Password name="newPassword" label="Новый пароль" fresh />
         </ActionForm>
       </section>
+      {account && !account.mustChangePassword && access.admin && (
+        <PushSettings />
+      )}
       <div className="profile-logout">
         <ActionForm
           label="Выйти"
-          secondary
+          danger
           action={async () => {
             if (account) {
               let warning = '';
@@ -287,9 +290,6 @@ function App() {
           }}
         />
       </div>
-      {account && !account.mustChangePassword && access.admin && (
-        <PushSettings />
-      )}
     </div>
   );
   const login = (

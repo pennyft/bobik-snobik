@@ -1,4 +1,11 @@
-import { useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from 'react';
 import { Eye, EyeOff } from 'lucide-react';
 import { Link } from 'react-router';
 import type { Role } from '../../lib/api';
@@ -40,6 +47,7 @@ export function ActionForm({
   label,
   action,
   secondary,
+  danger,
   cancelTo,
   extraAction,
 }: {
@@ -47,12 +55,17 @@ export function ActionForm({
   label: string;
   action: (data: FormData) => Promise<void>;
   secondary?: boolean;
+  danger?: boolean;
   cancelTo?: string;
   extraAction?: ReactNode;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const submitting = useRef(false);
+  const alert = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (error) alert.current?.focus();
+  }, [error]);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (submitting.current) return;
@@ -78,19 +91,22 @@ export function ActionForm({
       <fieldset className="form-fields" disabled={busy}>
         {children}
         <div className="form-actions">
-          <button type="submit" className={secondary ? 'secondary' : undefined}>
+          <button
+            type="submit"
+            className={danger ? 'danger' : secondary ? 'secondary' : undefined}
+          >
             {busy ? 'Подождите…' : label}
           </button>
           {extraAction}
           {cancelTo && (
-            <Link className="button secondary" to={cancelTo}>
+            <Link className="button cancel-action" to={cancelTo}>
               Отмена
             </Link>
           )}
         </div>
       </fieldset>
       {error && (
-        <p className="error" role="alert">
+        <p className="error" ref={alert} tabIndex={-1} role="alert">
           {error}
         </p>
       )}

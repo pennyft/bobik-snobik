@@ -1,11 +1,13 @@
-import { useState, type ReactNode } from 'react';
+import { SelectField } from '../features/choices';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, NavLink, useLocation } from 'react-router';
 import {
   ArrowLeft,
   FileChartColumn,
   ScrollText,
+  X,
+  Warehouse,
   SquareMinus,
-  ChevronDown,
   ChevronRight,
   Factory,
   History,
@@ -75,7 +77,7 @@ const writeOffs: Destination = {
 };
 const corrections: Destination = {
   to: '/admin/corrections',
-  label: 'Корректировки',
+  label: 'Операции',
   icon: History,
 };
 const audit: Destination = {
@@ -94,18 +96,28 @@ const profile: Destination = {
   icon: UserRound,
 };
 
+const parents: Record<string, string> = {
+  '/packing/new': '/packed-stock',
+  '/pack-write-offs/new': '/packed-stock',
+  '/production/finish': '/production',
+  '/admin/operations/new': '/admin/corrections',
+};
 function BackLink() {
-  const { pathname } = useLocation();
+  const { pathname, state } = useLocation();
   const parent =
-    pathname === '/admin/operations/new'
-      ? '/admin/corrections'
-      : /^(\/raw-batches|\/product-batches)\/[^/]+$/.test(pathname) ||
-          pathname.endsWith('/new')
-        ? pathname.slice(0, pathname.lastIndexOf('/'))
-        : undefined;
+    parents[pathname] ??
+    (/^(\/raw-batches|\/product-batches)\/[^/]+$/.test(pathname) ||
+    pathname.endsWith('/new')
+      ? pathname.slice(0, pathname.lastIndexOf('/'))
+      : undefined);
+  const from =
+    typeof state?.fromList === 'string' &&
+    /^\/[a-z-]+(\?.*)?$/.test(state.fromList)
+      ? state.fromList
+      : parent;
   return (
     parent && (
-      <Link to={parent} className="icon-button mobile-back" aria-label="Назад">
+      <Link to={from} className="icon-button mobile-back" aria-label="Назад">
         <ArrowLeft size={21} />
       </Link>
     )
@@ -129,9 +141,22 @@ export function AppShell({
   onRole?: (role: Role) => void;
   children: ReactNode;
 }) {
-  const [openPath, setOpenPath] = useState<string>();
-  const { pathname } = useLocation();
-  const open = openPath === pathname;
+  const { pathname, search } = useLocation();
+  const menu = useRef<HTMLDialogElement>(null);
+  const [open, setOpen] = useState<'stock' | 'more'>();
+  useEffect(() => {
+    menu.current?.close();
+    setOpen(undefined);
+  }, [pathname, search, role]);
+  useEffect(() => {
+    if (open) menu.current?.showModal();
+  }, [open]);
+  useEffect(() => {
+    const desktop = matchMedia('(min-width:768px)');
+    const close = () => menu.current?.close();
+    desktop.addEventListener('change', close);
+    return () => desktop.removeEventListener('change', close);
+  }, []);
   if (!account)
     return (
       <div className="guest-shell">
@@ -150,73 +175,83 @@ export function AppShell({
     label: 'Справочники',
     icon: Settings2,
   };
-  const work = [
-    home,
-    ...(access.raw ? [raw] : []),
-    ...(access.raw ? [production] : []),
-    products,
-    ...(access.production || access.shipping
-      ? [
-          {
-            to: '/packed-stock',
-            label: 'Готовая продукция',
-            icon: PackageCheck,
-          },
-        ]
-      : []),
+  const packed: Destination = {
+    to: '/packed-stock',
+    label: 'Готовая продукция',
+    icon: PackageCheck,
+  };
+  const reports: Destination = {
+    to: '/reports',
+    label: 'Отчёты',
+    icon: FileChartColumn,
+  };
+  const stocks = access.raw
+    ? [raw, production, products, packed]
+    : [products, packed];
+  const documents = [
     ...(access.shipments ? [shipments] : []),
     writeOffs,
+    ...(access.admin ? [corrections, reports] : []),
   ];
-  const admin = [
-    ...(access.admin ? [corrections, employees] : []),
+  const management = [
     ...(directoryPath ? [directory] : []),
-    ...(access.audit
-      ? [{ to: '/reports', label: 'Отчёты', icon: FileChartColumn }, audit]
-      : []),
+    ...(access.admin ? [employees, audit] : []),
   ];
-  const mobile = [
-    home,
-    ...(access.raw ? [raw] : []),
-    ...(access.raw ? [production] : []),
-    products,
-    ...(access.shipments && !access.raw ? [shipments] : []),
-  ];
-  const more = [...work, ...admin].filter((item) => !mobile.includes(item));
-  const links = (items: Destination[], close = false) =>
-    items.map(({ to, icon: Icon, label }) => (
-      <NavLink
-        key={to}
-        end={to === '/'}
-        to={to}
-        onClick={close ? () => setOpenPath(undefined) : undefined}
-      >
-        <Icon size={19} strokeWidth={1.8} aria-hidden="true" />
-        <span>{label}</span>
-      </NavLink>
-    ));
+  const work =
+    role === 'S'
+      ? [
+          packed,
+          shipments,
+          writeOffs,
+          products,
+          ...(access.raw ? [raw, production] : []),
+          ...(access.admin ? [corrections, reports] : []),
+        ]
+      : stocks;
+  const mobile =
+    role === 'P'
+      ? [raw, production, products, packed]
+      : role === 'S'
+        ? [home, packed, shipments, writeOffs]
+        : [home, corrections, reports];
+  const active = (item: Destination) =>
+    pathname === item.to ||
+    parents[pathname] === item.to ||
+    (item !== home && pathname.startsWith(item.to + '/'));
+  const more = [home, ...stocks, ...documents, ...management].filter(
+    (x) => !mobile.includes(x) && (role !== 'A' || !stocks.includes(x)),
+  );
+  const links = (items: Destination[], compact = false) =>
+    items.map((item) => {
+      const { to, label, icon: Icon } = item;
+      return (
+        <NavLink
+          title={label}
+          key={to}
+          end={item === home}
+          to={to}
+          className={active(item) ? 'current' : undefined}
+          onClick={() => menu.current?.close()}
+        >
+          <Icon size={compact ? 21 : 18} strokeWidth={1.8} aria-hidden="true" />
+          <span>{compact && item === packed ? 'Готовое' : label}</span>
+        </NavLink>
+      );
+    });
   const roleControl =
     account.roles.length > 1 ? (
-      <label className="role-control">
-        <span className="sr-only">Рабочий кабинет</span>
-        <select
-          value={role}
-          onChange={(event) => onRole?.(event.target.value as Role)}
-        >
-          {priority
-            .filter((item) => account.roles.includes(item))
-            .map((item) => (
-              <option key={item} value={item}>
-                {labels[item]}
-              </option>
-            ))}
-        </select>
-        <ChevronDown size={16} aria-hidden="true" />
-      </label>
-    ) : (
-      <div className="role-control role-static">
-        <span>{role && labels[role]}</span>
-      </div>
-    );
+      <SelectField
+        label="Рабочий кабинет"
+        className="role-control"
+        items={Object.fromEntries(
+          priority
+            .filter((key) => account.roles.includes(key))
+            .map((key) => [key, labels[key]]),
+        )}
+        value={role}
+        onChange={(next) => onRole?.(next as Role)}
+      />
+    ) : null;
 
   return (
     <div className="app-shell">
@@ -227,9 +262,16 @@ export function AppShell({
         <Brand />
         {roleControl}
         <nav aria-label="Разделы приложения" className="desktop-nav">
-          <div className="nav-group">{links(work)}</div>
-          {admin.length > 0 && (
-            <div className="nav-group nav-group-secondary">{links(admin)}</div>
+          <div className="nav-group">{links([home, ...work])}</div>
+          {role !== 'S' && (
+            <div className="nav-group nav-group-secondary">
+              {links(documents)}
+            </div>
+          )}
+          {management.length > 0 && (
+            <div className="nav-group nav-group-secondary">
+              {links(management)}
+            </div>
           )}
         </nav>
         <Link className="sidebar-account" to={profile.to}>
@@ -238,7 +280,7 @@ export function AppShell({
           </span>
           <span>
             <strong>{account.displayName}</strong>
-            <small>Профиль</small>
+            <small>{role ? labels[role] : 'Профиль'}</small>
           </span>
           <ChevronRight size={17} aria-hidden="true" />
         </Link>
@@ -257,20 +299,57 @@ export function AppShell({
       <main id="main" className="app-main">
         {children}
       </main>
-      {open && (
-        <nav className="mobile-more" aria-label="Дополнительные разделы">
-          {roleControl}
-          {links(more, true)}
-        </nav>
-      )}
+      <dialog
+        className="sheet menu-sheet"
+        ref={menu}
+        aria-label={open === 'stock' ? 'Склад' : 'Ещё'}
+        onClose={() => setOpen(undefined)}
+        onClick={(e) => {
+          if (e.target === e.currentTarget) menu.current?.close();
+        }}
+      >
+        <div>
+          <div className="sheet-title">
+            <h2>{open === 'stock' ? 'Склад' : 'Ещё'}</h2>
+            <button
+              className="icon-button"
+              aria-label="Закрыть"
+              onClick={() => menu.current?.close()}
+            >
+              <X />
+            </button>
+          </div>
+          <nav className="mobile-more" aria-label="Дополнительные разделы">
+            {open !== 'stock' && roleControl}
+            {links(open === 'stock' ? stocks : more)}
+          </nav>
+        </div>
+      </dialog>
       <nav className="mobile-nav" aria-label="Разделы приложения">
-        {links(mobile, true)}
+        {role === 'A' ? (
+          <>
+            {links([home], true)}
+            <button
+              type="button"
+              className={stocks.some(active) ? 'current' : undefined}
+              aria-expanded={open === 'stock'}
+              onClick={() => setOpen('stock')}
+            >
+              <Warehouse size={21} />
+              <span>Склад</span>
+            </button>
+            {links([corrections, reports], true)}
+          </>
+        ) : (
+          links(mobile, true)
+        )}
         <button
           type="button"
-          aria-expanded={open}
-          onClick={() => setOpenPath(open ? undefined : pathname)}
+          className={more.some(active) ? 'current' : undefined}
+          aria-expanded={open === 'more'}
+          onClick={() => setOpen('more')}
         >
-          <MoreHorizontal size={22} aria-hidden="true" />
+          <MoreHorizontal size={21} />
           <span>Ещё</span>
         </button>
       </nav>
@@ -305,10 +384,12 @@ type Column<T> = {
 };
 export function DataTable<T>({
   rows,
+  layout,
   columns,
   identify,
   label,
 }: {
+  layout?: 'batch' | 'packed' | 'oven' | 'document' | 'shipment' | 'recent';
   rows: T[];
   columns: Column<T>[];
   identify: (row: T) => string;
@@ -317,7 +398,12 @@ export function DataTable<T>({
   if (!rows.length) return null;
   return (
     <div className="table-surface">
-      <table className="data-table" role="table" aria-label={label}>
+      <table
+        data-layout={layout}
+        className="data-table"
+        role="table"
+        aria-label={label}
+      >
         <thead>
           <tr>
             {columns.map((column) => (

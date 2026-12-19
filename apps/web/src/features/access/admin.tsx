@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { SelectField } from '../choices';
+import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, Search } from 'lucide-react';
 import { DataTable, SectionHeading } from '../../components/workspace';
 import { api, type Page, type User, type Entry } from '../../lib/api';
@@ -83,18 +84,27 @@ export function useList<T>(
 
 export function ListControls<T>({
   list,
+  placeholder = 'Поиск',
 }: {
+  placeholder?: string;
   list: ReturnType<typeof useList<T>>;
 }) {
-  const { result, error, page, setPage, search, setSearch, reload } = list;
+  const { result, error, page, search, setSearch, reload } = list;
+  const start = useRef<HTMLLabelElement>(null);
+  const previousPage = useRef(page);
+  useEffect(() => {
+    if (result?.page !== page || previousPage.current === page) return;
+    previousPage.current = page;
+    start.current?.scrollIntoView({ block: 'start' });
+  }, [page, result]);
   return (
     <>
-      <label className="list-search">
+      <label ref={start} className="list-search">
         <span className="sr-only">Поиск</span>
         <Search size={18} aria-hidden="true" />
         <input
           type="search"
-          placeholder="Поиск"
+          placeholder={placeholder}
           value={search}
           onChange={(event) => setSearch(event.target.value)}
         />
@@ -115,30 +125,46 @@ export function ListControls<T>({
         </p>
       )}
       {result && !result.items.length && (
-        <p className="list-notice">Записей нет</p>
-      )}
-      {result && (page > 1 || page * result.pageSize < result.total) && (
-        <div className="toolbar">
-          <button
-            type="button"
-            className="secondary"
-            disabled={page === 1}
-            onClick={() => setPage(page - 1)}
-          >
-            Назад
-          </button>
-          <span>Страница {page}</span>
-          <button
-            type="button"
-            className="secondary"
-            disabled={page * result.pageSize >= result.total}
-            onClick={() => setPage(page + 1)}
-          >
-            Далее
-          </button>
-        </div>
+        <p className="list-notice" role="status">
+          {search ? 'По вашему запросу ничего не найдено' : 'Записей нет'}
+        </p>
       )}
     </>
+  );
+}
+
+export function ListPagination<T>({
+  list,
+}: {
+  list: ReturnType<typeof useList<T>>;
+}) {
+  const { result, page, setPage } = list;
+  if (!result || (page === 1 && result.total <= result.pageSize)) return null;
+  const pages = Math.ceil(result.total / result.pageSize);
+  return (
+    <div role="group" aria-label="Страницы списка" className="list-pagination">
+      <button
+        type="button"
+        className="secondary"
+        disabled={page === 1}
+        onClick={() => setPage(page - 1)}
+      >
+        Назад
+      </button>
+      <span aria-live="polite">
+        <span className="sr-only">Страница </span>
+        {page}
+        {page <= pages && ` из ${pages}`}
+      </span>
+      <button
+        type="button"
+        className="secondary"
+        disabled={page >= pages}
+        onClick={() => setPage(page + 1)}
+      >
+        Далее
+      </button>
+    </div>
   );
 }
 
@@ -155,19 +181,14 @@ export function DirectoryScreen({
     <>
       <SectionHeading title="Справочники" />
       <div className="list-filters">
-        <label>
-          Справочник
-          <select
-            value={type}
-            onChange={(event) => setSelected(event.target.value as Directory)}
-          >
-            {allowed.map((key) => (
-              <option key={key} value={key}>
-                {directories[key]}
-              </option>
-            ))}
-          </select>
-        </label>
+        <SelectField
+          label="Справочник"
+          items={Object.fromEntries(
+            allowed.map((key) => [key, directories[key]]),
+          )}
+          value={type}
+          onChange={(key) => setSelected(key as Directory)}
+        />
       </div>
       <DirectoryList key={type} type={type} manage={manage} />
     </>
@@ -274,8 +295,8 @@ function DirectoryList({ type, manage }: { type: Directory; manage: boolean }) {
   return (
     <>
       {manage && (
-        <section className="panel record-create">
-          <h2>Новая запись</h2>
+        <details className="panel record-create">
+          <summary>Добавить запись</summary>
           <ActionForm
             key={revision}
             label="Добавить"
@@ -297,7 +318,7 @@ function DirectoryList({ type, manage }: { type: Directory; manage: boolean }) {
             </RequiredField>
             <ProductFields type={type} />
           </ActionForm>
-        </section>
+        </details>
       )}
       <ListControls list={list} />
       {manage ? (
@@ -318,6 +339,10 @@ function DirectoryList({ type, manage }: { type: Directory; manage: boolean }) {
                   <small className="record-meta">
                     {row.article &&
                       row.article + ' · ' + row.packGrams + ' г · '}
+                    {type === 'material-types' &&
+                      !row.productName &&
+                      row.active &&
+                      'Не связано с продукцией · '}
                     {row.productName && row.productName + ' · '}
                     {row.active ? 'Активна' : 'В архиве'}
                   </small>
@@ -377,6 +402,7 @@ function DirectoryList({ type, manage }: { type: Directory; manage: boolean }) {
           ]}
         />
       )}
+      <ListPagination list={list} />
     </>
   );
 }
@@ -391,8 +417,8 @@ export function UsersScreen({
   return (
     <>
       <SectionHeading title="Сотрудники" />
-      <section className="panel record-create">
-        <h2>Новый сотрудник</h2>
+      <details className="panel record-create">
+        <summary>Добавить сотрудника</summary>
         <ActionForm
           label="Создать сотрудника"
           action={async (values) => {
@@ -421,7 +447,7 @@ export function UsersScreen({
           </RequiredField>
           <Roles />
         </ActionForm>
-      </section>
+      </details>
       {password && (
         <section className="panel" role="status">
           <h2>Временный пароль для {password.login}</h2>
@@ -503,6 +529,7 @@ export function UsersScreen({
           </details>
         ))}
       </div>
+      <ListPagination list={list} />
     </>
   );
 }

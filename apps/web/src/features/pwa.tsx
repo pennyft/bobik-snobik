@@ -1,5 +1,6 @@
 /// <reference types="vite/client" />
 import { useEffect, useState } from 'react';
+import { Bell, BellOff } from 'lucide-react';
 import { api } from '../lib/api';
 import { message } from './access/forms';
 
@@ -162,24 +163,30 @@ export function PushSettings() {
       setBusy(false);
     }
   }
+  if (supported && !key && !enabled && !status) {
+    const checking = key === undefined;
+    const Icon = checking ? Bell : BellOff;
+    return (
+      <p className="push-status" role="status">
+        <Icon size={18} aria-hidden="true" />
+        {checking
+          ? 'Проверяем настройки уведомлений…'
+          : 'Уведомления пока недоступны'}
+      </p>
+    );
+  }
   return (
     <section className="panel stack">
       <h2>Уведомления на устройстве</h2>
-      <p>
-        Выпуск, отгрузка и списание. В уведомлениях не отображаются сведения об
-        операции.
-      </p>
+      <p>О выпуске, отгрузке и списании без подробностей операции.</p>
       {!supported && (
         <p>
-          На iPhone откройте приложение с экрана «Домой». В этом браузере push
-          недоступен.
+          Браузер не поддерживает уведомления. На iPhone откройте приложение с
+          экрана «Домой».
         </p>
       )}
-      {supported && key === null && (
-        <p>Уведомления пока не настроены на сервере.</p>
-      )}
-      {supported && key === undefined && !status && (
-        <p role="status">Проверяем настройки уведомлений…</p>
+      {key === null && enabled && (
+        <p>Отправка уведомлений временно недоступна.</p>
       )}
       {supported && (key || enabled) && (
         <button

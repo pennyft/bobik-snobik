@@ -1,4 +1,5 @@
-import { ScrapFields } from './packing';
+import { SelectField } from './choices';
+import { ScrapFields, usePreset } from './packing';
 import { ProductLines, checkShipment, packingData } from './shipment';
 import { weightInGrams } from '@bobik/shared/weight';
 import { mass } from './shipment';
@@ -9,7 +10,7 @@ import { productionWeightError } from '@bobik/shared/weight';
 import { DataTable, SectionHeading } from '../components/workspace';
 import { api, type Entry } from '../lib/api';
 import { ActionForm, message, field, RequiredField } from './access/forms';
-import { ListControls, useList } from './access/admin';
+import { ListControls, ListPagination, useList } from './access/admin';
 import {
   RawSelection,
   PostingForm,
@@ -52,7 +53,7 @@ const operationLabel = (kind: string) =>
       : kind === 'OVEN_LOAD'
         ? 'В печи'
         : kind === 'CORRECTION'
-          ? 'Сторно'
+          ? 'Исправление'
           : (labels[kind as Kind] ?? kind);
 type Source = {
   id: string;
@@ -214,20 +215,13 @@ function WriteOffFields() {
   );
   return (
     <>
-      <label>
-        Тип партии
-        <select
-          name="batchKind"
-          value={kind}
-          onChange={(event) =>
-            setKind(event.target.value as Batch['kind'] | '')
-          }
-        >
-          <option value="">Все партии</option>
-          <option value="RAW">Сырьё</option>
-          <option value="PRODUCT">Продукция</option>
-        </select>
-      </label>
+      <SelectField
+        label="Тип партии"
+        name="batchKind"
+        items={{ '': 'Все партии', RAW: 'Сырьё', PRODUCT: 'Продукция' }}
+        value={kind}
+        onChange={(id) => setKind(id as Batch['kind'] | '')}
+      />
       <DraftInput.Provider
         value={saved && kind && kind !== saved ? [] : fields}
       >
@@ -397,17 +391,13 @@ function ExpenseFields({
       {only ? (
         <input type="hidden" name="batchKind" value={only} />
       ) : (
-        <label>
-          Что списать
-          <select
-            name="batchKind"
-            value={kind}
-            onChange={(e) => setKind(e.target.value as Batch['kind'])}
-          >
-            <option value="RAW">Сырьё</option>
-            <option value="PRODUCT">Сушёная продукция</option>
-          </select>
-        </label>
+        <SelectField
+          label="Что списать"
+          name="batchKind"
+          items={{ RAW: 'Сырьё', PRODUCT: 'Сушёная продукция' }}
+          value={kind}
+          onChange={(id) => setKind(id as Batch['kind'])}
+        />
       )}
       <DraftInput.Provider value={kind === saved ? fields : []}>
         {kind === 'RAW' ? (
@@ -440,22 +430,30 @@ export function ExpenseForm({
   only?: Batch['kind'];
   kind: 'SHIPMENT' | 'WRITE_OFF';
 }) {
+  const preset = usePreset('shipments', kind === 'SHIPMENT');
+  if (preset.loading) return <p role="status">Проверяем товар…</p>;
   return (
     <PostingForm
+      initialFields={preset.fields}
       mode={kind === 'SHIPMENT' ? 'shipments' : 'write-offs'}
       title={kind === 'SHIPMENT' ? 'Новая отгрузка' : 'Новое списание'}
-      note={
-        kind === 'SHIPMENT'
-          ? 'Выберите готовые пачки по названию или артикулу. Дата проведения — текущий день по Минску.'
-          : 'Дата проведения — текущий день по Минску.'
-      }
+      note={preset.error}
       prepare={async (values) => {
         if (kind === 'SHIPMENT') return checkShipment(values);
         const document = makeDocument(kind, values);
         return { body: document.payload, summary: document.summary };
       }}
     >
-      {kind === 'WRITE_OFF' ? <ExpenseFields only={only} /> : <ProductLines />}
+      {kind === 'WRITE_OFF' ? (
+        <>
+          <Link className="text-action" to="/pack-write-offs/new">
+            Списать готовые пачки →
+          </Link>
+          <ExpenseFields only={only} />
+        </>
+      ) : (
+        <ProductLines />
+      )}
     </PostingForm>
   );
 }
@@ -464,24 +462,17 @@ function KindFields() {
   const [kind, setKind] = useState<Kind>('RECEIPT');
   return (
     <>
-      <label>
-        Вид операции
-        <select
-          name="kind"
-          value={kind}
-          onChange={(event) => setKind(event.target.value as Kind)}
-        >
-          {Object.entries(labels)
-            .filter(([value]) =>
-              ['RECEIPT', 'SHIPMENT', 'WRITE_OFF'].includes(value),
-            )
-            .map(([name, label]) => (
-              <option value={name} key={name}>
-                {label}
-              </option>
-            ))}
-        </select>
-      </label>
+      <SelectField
+        label="Вид операции"
+        name="kind"
+        items={{
+          RECEIPT: labels.RECEIPT,
+          SHIPMENT: labels.SHIPMENT,
+          WRITE_OFF: labels.WRITE_OFF,
+        }}
+        value={kind}
+        onChange={(id) => setKind(id as Kind)}
+      />
       {kind && (
         <fieldset className="form-fields stock-line" key={kind}>
           <legend>{labels[kind]}</legend>
@@ -993,6 +984,7 @@ function usePath(base: string) {
   const [current] = useSearchParams();
   const params = new URLSearchParams(current);
   params.set('sort', 'desc');
+  params.delete('document');
   return `${base}?${params}`;
 }
 export function DocumentHistory({
@@ -1026,7 +1018,15 @@ export function DocumentHistory({
           <Link to={`/${kind}`}>Показать все документы</Link>
         </p>
       )}
-      <Period />
+      {kind === 'write-offs' && (
+        <div className="tabs">
+          <Link aria-current="true" to="/write-offs">
+            Списания в кг
+          </Link>
+          <Link to="/packed-stock?view=history">Брак пачек</Link>
+        </div>
+      )}
+      {!(kind === 'shipments' && params.has('document')) && <Period />}
       {kind === 'shipments' ? (
         <ShipmentRows admin={admin} path={path} key={path} />
       ) : (
@@ -1040,15 +1040,46 @@ const shipmentWeight = (row: Shipment) =>
   mass(row.items.reduce((n, item) => n + weightInGrams(item.weight), 0n));
 function ShipmentRows({ admin, path }: { admin: boolean; path: string }) {
   const [params, setParams] = useSearchParams();
-  const list = useList<Shipment>(path);
-  const [selected, select] = useState('');
-  const row = list.result?.items.find((r) => r.operationId === selected);
+  const selected = params.get('document');
+  const list = useList<Shipment>(
+    selected
+      ? '/shipments?sort=desc&search=' + encodeURIComponent(selected)
+      : path,
+  );
+  const select = (id: string) => {
+    const next = new URLSearchParams(params);
+    if (id) next.set('document', id);
+    else next.delete('document');
+    setParams(next, { replace: !id });
+  };
+  const row = list.result?.items.find((r) => r.number === selected);
+  const back = (
+    <button type="button" className="secondary" onClick={() => select('')}>
+      К отгрузкам
+    </button>
+  );
+  if (selected && !row)
+    return (
+      <>
+        {back}
+        {list.error ? (
+          <p role="alert">{list.error}</p>
+        ) : (
+          <p role="status">
+            {list.result ? 'Отгрузка не найдена' : 'Загрузка отгрузки…'}
+          </p>
+        )}
+        {list.error && (
+          <button className="secondary" type="button" onClick={list.reload}>
+            Повторить
+          </button>
+        )}
+      </>
+    );
   if (row)
     return (
       <>
-        <button type="button" className="secondary" onClick={() => select('')}>
-          К отгрузкам
-        </button>
+        {back}
         <section className="panel shipment-detail">
           <h2>
             {row.number} · {deliveryLabels[row.status]}
@@ -1063,7 +1094,8 @@ function ShipmentRows({ admin, path }: { admin: boolean; path: string }) {
                 <Link
                   to={
                     row.stockModel === 'PACKED'
-                      ? '/packed-stock'
+                      ? '/packed-stock?search=' +
+                        encodeURIComponent(item.article ?? '')
                       : '/product-batches/' + item.batchId
                   }
                 >
@@ -1102,7 +1134,7 @@ function ShipmentRows({ admin, path }: { admin: boolean; path: string }) {
             <>
               <Delivery row={row} admin={admin} reload={list.reload} />
               {admin && row.status === 'SHIPPED' && (
-                <CorrectionActions id={row.operationId} />
+                <CorrectionActions id={row.operationId} direct />
               )}
             </>
           )}
@@ -1111,24 +1143,25 @@ function ShipmentRows({ admin, path }: { admin: boolean; path: string }) {
     );
   return (
     <>
-      <label className="delivery-filter">
-        Статус доставки
-        <select
-          value={params.get('status') ?? ''}
-          onChange={(e) => {
-            const next = new URLSearchParams(params);
-            if (e.target.value) next.set('status', e.target.value);
-            else next.delete('status');
-            setParams(next);
-          }}
-        >
-          <option value="">Все статусы</option>
-          <option value="SHIPPED">Отгружено</option>
-          <option value="DELIVERED">Доставлено</option>
-        </select>
-      </label>
+      <SelectField
+        label="Статус доставки"
+        className="delivery-filter"
+        items={{
+          '': 'Все статусы',
+          SHIPPED: 'Отгружено',
+          DELIVERED: 'Доставлено',
+        }}
+        value={params.get('status') ?? ''}
+        onChange={(id) => {
+          const next = new URLSearchParams(params);
+          if (id) next.set('status', id);
+          else next.delete('status');
+          setParams(next);
+        }}
+      />
       <ListControls list={list} />
       <DataTable
+        layout="shipment"
         label="История отгрузок"
         rows={list.result?.items ?? []}
         identify={(row) => row.operationId}
@@ -1140,7 +1173,7 @@ function ShipmentRows({ admin, path }: { admin: boolean; path: string }) {
                 <button
                   type="button"
                   className="secondary"
-                  onClick={() => select(r.operationId)}
+                  onClick={() => select(r.number)}
                 >
                   {r.number}
                 </button>
@@ -1171,6 +1204,7 @@ function ShipmentRows({ admin, path }: { admin: boolean; path: string }) {
           { label: 'Сотрудник', cell: (r) => r.actor },
         ]}
       />
+      <ListPagination list={list} />
     </>
   );
 }
@@ -1196,16 +1230,21 @@ function Delivery({
     : 'Подтвердить доставку';
   if (!confirm)
     return (
-      <button type="button" onClick={() => setConfirm(true)}>
+      <button
+        type="button"
+        className={delivered ? 'cancel-action' : undefined}
+        onClick={() => setConfirm(true)}
+      >
         {label}
       </button>
     );
   return (
     <ActionForm
       label={label}
+      danger={delivered}
       extraAction={
         <button
-          className="secondary"
+          className="cancel-action"
           type="button"
           onClick={() => setConfirm(false)}
         >
@@ -1284,6 +1323,7 @@ function WriteOffRows({ admin, path }: { admin: boolean; path: string }) {
           },
         ]}
       />
+      <ListPagination list={list} />
     </>
   );
 }
@@ -1328,6 +1368,7 @@ export function Corrections() {
           ))}
       <ListControls list={list} />
       <DataTable
+        layout="document"
         label="Операции и корректировки"
         rows={list.result?.items ?? []}
         identify={(row) => row.operationId}
@@ -1377,6 +1418,7 @@ export function Corrections() {
           },
         ]}
       />
+      <ListPagination list={list} />
     </>
   );
 }
@@ -1411,6 +1453,23 @@ export const actionLabels: Record<string, string> = {
   ADMIN_BOOTSTRAPPED: 'Создание первого администратора',
   REPORT_EXPORTED: 'Экспорт отчёта',
 };
+const detailNames: Record<string, string> = {
+  number: 'Документ',
+  reason: 'Причина',
+  effectiveDate: 'Дата операции',
+  name: 'Название',
+  weight: 'Вес, кг',
+  status: 'Статус',
+  active: 'Активность',
+  login: 'Логин',
+  type: 'Тип',
+  format: 'Формат',
+  rows: 'Строк',
+  displayName: 'Сотрудник',
+  article: 'Артикул',
+  packs: 'Пачек',
+  packGrams: 'Вес пачки, г',
+};
 export function AuditHistory() {
   const [params, setParams] = useSearchParams();
   const path = usePath('/audit');
@@ -1427,20 +1486,12 @@ export function AuditHistory() {
       <SectionHeading title="Аудит" />
       <Period />
       <div className="list-filters">
-        <label>
-          Действие
-          <select
-            value={params.get('action') ?? ''}
-            onChange={(event) => setFilter('action', event.target.value)}
-          >
-            <option value="">Все действия</option>
-            {Object.entries(actionLabels).map(([value, label]) => (
-              <option key={value} value={value}>
-                {label}
-              </option>
-            ))}
-          </select>
-        </label>
+        <SelectField
+          label="Действие"
+          items={{ '': 'Все действия', ...actionLabels }}
+          value={params.get('action') ?? ''}
+          onChange={(id) => setFilter('action', id)}
+        />
         {params.has('actorId') && (
           <button
             className="secondary"
@@ -1503,9 +1554,25 @@ export function AuditHistory() {
                 {Object.keys(row.safeDetails).length > 0 && (
                   <details>
                     <summary>Детали изменения</summary>
-                    <pre className="audit-details">
-                      {JSON.stringify(row.safeDetails, null, 2)}
-                    </pre>
+                    <dl className="audit-fields">
+                      {Object.entries(row.safeDetails)
+                        .filter(
+                          ([, value]) =>
+                            value != null && typeof value !== 'object',
+                        )
+                        .map(([key, value]) => (
+                          <div key={key}>
+                            <dt>{detailNames[key] ?? key}</dt>
+                            <dd>{String(value)}</dd>
+                          </div>
+                        ))}
+                    </dl>
+                    <details>
+                      <summary>Технические сведения</summary>
+                      <pre className="audit-details">
+                        {JSON.stringify(row.safeDetails, null, 2)}
+                      </pre>
+                    </details>
                   </details>
                 )}
               </>
@@ -1513,6 +1580,7 @@ export function AuditHistory() {
           },
         ]}
       />
+      <ListPagination list={list} />
     </>
   );
 }
