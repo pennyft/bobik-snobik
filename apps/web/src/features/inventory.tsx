@@ -12,6 +12,7 @@ import { Ban, Check, Pencil, Plus } from 'lucide-react';
 import { ChoiceField, SelectField } from './choices';
 import { DataTable, SectionHeading } from '../components/workspace';
 import {
+  kg,
   normalizeWeightInput,
   weightInGrams,
   weightSchema,
@@ -93,6 +94,7 @@ type Posted = {
   operationId: string;
   number: string;
   balances: {
+    productName?: string;
     packs?: string;
     batchId: string;
     number: string;
@@ -104,6 +106,7 @@ type Intent = {
   mode: PostingMode;
   body: object;
   summary: string;
+  productNames?: Record<string, string>;
   path?: string;
   uncertain?: boolean;
 };
@@ -115,8 +118,24 @@ const statuses = {
   DEPLETED: 'Остаток исчерпан',
   SHIPPED: 'Отгружена',
 };
-export { kg } from '@bobik/shared/weight';
-import { kg } from '@bobik/shared/weight';
+
+export const operationTitles = {
+  PACKING: 'Фасовка',
+  PACK_WRITE_OFF: 'Брак пачек',
+  OVEN_LOAD: 'Загрузка в печь',
+  RECEIPT: 'Приём',
+  PRODUCTION: 'Выпуск',
+  SHIPMENT: 'Отгрузка',
+  WRITE_OFF: 'Списание',
+};
+
+export const operationLabel = (kind: string) =>
+  kind === 'OVEN_LOAD'
+    ? 'В печи'
+    : kind === 'CORRECTION'
+      ? 'Исправление'
+      : (operationTitles[kind as keyof typeof operationTitles] ?? kind);
+
 export const displayDate = (value: string) =>
   value.split('-').reverse().join('.');
 const kindUrl = (kind: Batch['kind']) =>
@@ -132,7 +151,7 @@ const journalUrl: Record<PostingMode, string> = {
   'admin/operations': '/admin/corrections',
   corrections: '/admin/corrections',
 };
-export type PostingMode =
+type PostingMode =
   | 'packing'
   | 'pack-write-offs'
   | 'receipts'
@@ -142,6 +161,17 @@ export type PostingMode =
   | 'write-offs'
   | 'admin/operations'
   | 'corrections';
+const resultTitles: Record<PostingMode, string> = {
+  receipts: 'Приём сырья',
+  production: 'Загрузка в печь',
+  drying: 'Выпуск',
+  packing: 'Фасовка',
+  'pack-write-offs': 'Списание брака',
+  shipments: 'Отгрузка',
+  'write-offs': 'Списание',
+  'admin/operations': 'Документ задним числом',
+  corrections: 'Корректировка',
+};
 const modeUrl = (mode: PostingMode) =>
   ({
     packing: '/packing/new',
@@ -524,20 +554,9 @@ function History({ batchId, admin }: { batchId: string; admin: boolean }) {
             label: 'Документ',
             cell: (row) => (
               <div>
-                {
-                  (
-                    {
-                      RECEIPT: 'Приём',
-                      OVEN_LOAD: 'В печи',
-                      PACKING: 'Фасовка',
-                      PACK_WRITE_OFF: 'Брак пачек',
-                      PRODUCTION: 'Выпуск',
-                      SHIPMENT: 'Отгрузка',
-                      WRITE_OFF: 'Списание',
-                      CORRECTION: 'Сторно',
-                    } as Record<string, string>
-                  )[row.kind]
-                }{' '}
+                {row.kind === 'CORRECTION'
+                  ? 'Сторно'
+                  : operationLabel(row.kind)}{' '}
                 {row.number}
                 {row.reason && ` · Причина: ${row.reason}`}
                 {row.reversedBy && ` · Сторнировано: ${row.reversedBy}`}
@@ -839,6 +858,7 @@ export function PostingForm({
   confirmLabel = 'Провести',
   mode,
   title,
+  resultTitle = resultTitles[mode],
   note,
   children,
   prepare,
@@ -847,9 +867,12 @@ export function PostingForm({
   confirmLabel?: string;
   mode: PostingMode;
   title: string;
+  resultTitle?: string;
   note?: string;
   children: ReactNode;
-  prepare: (values: FormData) => Promise<{ body: object; summary: string }>;
+  prepare: (
+    values: FormData,
+  ) => Promise<Pick<Intent, 'body' | 'summary' | 'productNames'>>;
 }) {
   const context = useContext(storage);
   if (!context) throw new Error('Inventory state unavailable');
@@ -1084,7 +1107,24 @@ export function PostingForm({
         intent.key,
         account?.userId,
       );
-      setPosted(result);
+      const labels = fields.current
+        .filter(([name]) => /^sku(?:-.+)?Label$/.test(name))
+        .map(([, label]) => label);
+      setPosted({
+        ...result,
+        balances: result.balances.map((balance) => {
+          if (balance.packs === undefined) return balance;
+          const article = balance.number;
+          const prefix = article + ' · ';
+          const productName =
+            intent.productNames && Object.hasOwn(intent.productNames, article)
+              ? intent.productNames[article]
+              : labels
+                  .find((label) => label.startsWith(prefix))
+                  ?.slice(prefix.length);
+          return { ...balance, productName };
+        }),
+      });
       setIntent();
       if (userId) {
         try {
@@ -1118,24 +1158,38 @@ export function PostingForm({
       {!posted && <SectionHeading title={title} note={note} />}
       {posted && (
         <section className="panel result-panel" role="status">
-          <span className="result-icon">
-            <Check size={31} strokeWidth={2.4} aria-hidden="true" />
-          </span>
           <h1 tabIndex={-1} ref={success}>
+            <span className="result-icon">
+              <Check size={22} strokeWidth={2.4} aria-hidden="true" />
+            </span>
             Операция проведена
           </h1>
-          <p>{title}</p>
-          <h2>Проведено: {posted.number}</h2>
-          <ul className="result-balances">
-            {posted.balances.map((balance) => (
-              <li key={balance.batchId}>
-                {balance.number}: остаток{' '}
-                {balance.packs !== undefined && balance.packs + ' пач. · '}
-                {kg(balance.quantity)}
-              </li>
-            ))}
-          </ul>
-          <div className="form-actions">
+          <h2>
+            {resultTitle}: {posted.number}
+          </h2>
+          {posted.balances.length > 0 && (
+            <ul className="result-balances" aria-label="Остатки после операции">
+              {posted.balances.map((balance) => (
+                <li key={balance.batchId}>
+                  {balance.productName && (
+                    <strong>{balance.productName}</strong>
+                  )}
+                  <span>
+                    {balance.packs !== undefined ? 'Арт. ' : ''}
+                    {balance.number}
+                  </span>
+                  <div className="result-quantity">
+                    Остаток
+                    {balance.packs !== undefined && (
+                      <strong>{balance.packs} пач.</strong>
+                    )}
+                    <strong>{kg(balance.quantity)}</strong>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="result-actions">
             {mode !== 'corrections' && mode !== 'drying' && (
               <button
                 type="button"
@@ -1243,13 +1297,14 @@ export function PostingForm({
                     );
                     return;
                   }
-                  const { body, summary } = await prepare(values);
+                  const { body, summary, productNames } = await prepare(values);
                   setError('');
                   setIntent({
                     key: crypto.randomUUID(),
                     mode,
                     body,
                     summary,
+                    productNames,
                     path:
                       mode === 'corrections'
                         ? location.pathname + location.search

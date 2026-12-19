@@ -11,18 +11,49 @@ type Filter = z.infer<typeof datesQuery>;
 export const canReadShipments = (roles: RoleCode[]) =>
   roles.some((role) => role === 'S' || role === 'A');
 export const canReadAudit = (roles: RoleCode[]) => roles.includes('A');
-const numberFilter = (value?: string) =>
+export const firstReceipt = {
+  select: { materialSnapshot: true },
+  orderBy: [{ operation: { createdAt: 'asc' } }, { operationId: 'asc' }],
+  take: 1,
+} satisfies Prisma.ReceiptFindManyArgs;
+
+export const skuItemsMatch = (needle: {
+  contains: string;
+  mode: 'insensitive';
+}) => ({
+  items: {
+    some: {
+      OR: [
+        { article: needle },
+        { skuName: needle },
+        { productSnapshot: needle },
+      ],
+    },
+  },
+});
+export const searchFilter = (value?: string) =>
   value ? { contains: value, mode: 'insensitive' as const } : undefined;
-const range = ({ dateFrom, dateTo }: Filter) => ({
+export const range = ({ dateFrom, dateTo }: Filter) => ({
   gte: dateFrom ? new Date(dateFrom) : undefined,
   lte: dateTo ? new Date(dateTo) : undefined,
 });
-const scope = ({ page, pageSize, sort }: Filter) => ({
+type Page = Pick<Filter, 'page' | 'pageSize'>;
+export const windowed = ({ page, pageSize }: Page) => ({
   skip: (page - 1) * pageSize,
   take: pageSize,
-  orderBy: [{ operation: { effectiveDate: sort } }, { operationId: sort }],
 });
-const result = <T>(items: T[], total: number, { page, pageSize }: Filter) => ({
+const scope = (filter: Filter) => ({
+  ...windowed(filter),
+  orderBy: [
+    { operation: { effectiveDate: filter.sort } },
+    { operationId: filter.sort },
+  ],
+});
+export const result = <T>(
+  items: T[],
+  total: number,
+  { page, pageSize }: Page,
+) => ({
   items,
   total,
   page,
@@ -53,6 +84,7 @@ export async function listShipments(
   db: PrismaClient,
   filter: z.infer<typeof shipmentsQuery>,
 ) {
+  const needle = searchFilter(filter.search);
   const where: Prisma.ShipmentWhereInput = {
     customerId: filter.customerId,
     status: filter.status,
@@ -67,21 +99,11 @@ export async function listShipments(
           },
         }
       : undefined,
-    OR: filter.search
+    OR: needle
       ? [
-          { number: numberFilter(filter.search) },
-          { customerSnapshot: numberFilter(filter.search) },
-          {
-            items: {
-              some: {
-                OR: [
-                  { article: numberFilter(filter.search) },
-                  { skuName: numberFilter(filter.search) },
-                  { productSnapshot: numberFilter(filter.search) },
-                ],
-              },
-            },
-          },
+          { number: needle },
+          { customerSnapshot: needle },
+          skuItemsMatch(needle),
         ]
       : undefined,
   };
@@ -136,17 +158,18 @@ export async function listWriteOffs(
   filter: Filter,
   kind?: 'RAW' | 'PRODUCT',
 ) {
+  const needle = searchFilter(filter.search);
   const where: Prisma.WriteOffWhereInput = {
     batch: { kind },
     batchId: filter.batchId,
     operation: { effectiveDate: range(filter), reversedBy: null },
-    OR: filter.search
+    OR: needle
       ? [
-          { number: numberFilter(filter.search) },
-          { batchSnapshot: numberFilter(filter.search) },
-          { reason: numberFilter(filter.search) },
-          { batch: { materialType: { name: numberFilter(filter.search) } } },
-          { batch: { productType: { name: numberFilter(filter.search) } } },
+          { number: needle },
+          { batchSnapshot: needle },
+          { reason: needle },
+          { batch: { materialType: { name: needle } } },
+          { batch: { productType: { name: needle } } },
         ]
       : undefined,
   };
@@ -209,7 +232,7 @@ export async function listOperations(
   db: PrismaClient,
   filter: z.infer<typeof operationsQuery>,
 ) {
-  const needle = numberFilter(filter.search);
+  const needle = searchFilter(filter.search);
   const where: Prisma.OperationWhereInput = {
     id: filter.operationId,
     ...(filter.activeOnly
@@ -228,17 +251,7 @@ export async function listOperations(
           { receipt: { materialSnapshot: needle } },
           { shipment: { customerSnapshot: needle } },
           {
-            shipment: {
-              items: {
-                some: {
-                  OR: [
-                    { article: needle },
-                    { skuName: needle },
-                    { productSnapshot: needle },
-                  ],
-                },
-              },
-            },
+            shipment: skuItemsMatch(needle),
           },
           { production: { outputs: { some: { productSnapshot: needle } } } },
           { writeOff: { batchSnapshot: needle } },
@@ -254,8 +267,7 @@ export async function listOperations(
     [
       db.operation.findMany({
         where,
-        skip: scope(filter).skip,
-        take: filter.pageSize,
+        ...windowed(filter),
         orderBy: [
           { effectiveDate: filter.sort },
           { createdAt: filter.sort },
@@ -294,7 +306,7 @@ export async function listAudit(
     : undefined;
   const where: Prisma.AuditLogWhereInput = {
     actorId,
-    action: action ?? numberFilter(search),
+    action: action ?? searchFilter(search),
     createdAt: {
       gte: dateFrom ? new Date(`${dateFrom}T00:00:00+03:00`) : undefined,
       lt: end,
@@ -304,8 +316,7 @@ export async function listAudit(
     [
       db.auditLog.findMany({
         where,
-        skip: scope(filter).skip,
-        take: filter.pageSize,
+        ...windowed(filter),
         orderBy: [{ createdAt: sort }, { id: sort }],
         include: { actor: { select: { displayName: true } } },
       }),

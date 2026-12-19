@@ -1,12 +1,10 @@
 import { SelectField } from './choices';
 import { ScrapFields, usePreset } from './packing';
-import { ProductLines, checkShipment, packingData } from './shipment';
-import { weightInGrams } from '@bobik/shared/weight';
-import { mass } from './shipment';
+import { ProductLines, checkShipment, mass, packingData } from './shipment';
+import { kg, productionWeightError, weightInGrams } from '@bobik/shared/weight';
 import { useContext, useEffect, useState } from 'react';
 import { Link, Navigate, useSearchParams } from 'react-router';
 import { Plus } from 'lucide-react';
-import { productionWeightError } from '@bobik/shared/weight';
 import { DataTable, SectionHeading } from '../components/workspace';
 import { api, type Entry } from '../lib/api';
 import { ActionForm, message, field, RequiredField } from './access/forms';
@@ -22,39 +20,14 @@ import {
   batchTitle,
   directoryTitle,
   displayDate,
-  kg,
+  operationLabel,
+  operationTitles as labels,
   weight,
   type Batch,
 } from './inventory';
 import { DraftInput, DraftAccess, readDraft } from '../lib/drafts';
 
-type Kind =
-  | 'PACKING'
-  | 'PACK_WRITE_OFF'
-  | 'OVEN_LOAD'
-  | 'RECEIPT'
-  | 'PRODUCTION'
-  | 'SHIPMENT'
-  | 'WRITE_OFF';
-const labels: Record<Kind, string> = {
-  PACKING: 'Фасовка',
-  PACK_WRITE_OFF: 'Брак пачек',
-  OVEN_LOAD: 'Загрузка в печь',
-  RECEIPT: 'Приём',
-  PRODUCTION: 'Выпуск',
-  SHIPMENT: 'Отгрузка',
-  WRITE_OFF: 'Списание',
-};
-const operationLabel = (kind: string) =>
-  kind === 'PACKING'
-    ? 'Фасовка'
-    : kind === 'PACK_WRITE_OFF'
-      ? 'Брак пачек'
-      : kind === 'OVEN_LOAD'
-        ? 'В печи'
-        : kind === 'CORRECTION'
-          ? 'Исправление'
-          : (labels[kind as Kind] ?? kind);
+type Kind = keyof typeof labels;
 type Source = {
   id: string;
   operationId: string;
@@ -744,6 +717,7 @@ function EditOriginal({ id, cancel }: { id: string; cancel: boolean }) {
       return (
         <PostingForm
           mode="corrections"
+          resultTitle={cancel ? 'Отмена документа' : undefined}
           title={title}
           prepare={async () => {
             throw new Error('Обновите документ');
@@ -788,6 +762,7 @@ function EditOriginal({ id, cancel }: { id: string; cancel: boolean }) {
   return (
     <PostingForm
       mode="corrections"
+      resultTitle={cancel ? 'Отмена документа' : undefined}
       initialFields={Array.from(initial, ([name, value]): [string, string] => [
         name,
         String(value),
@@ -1038,6 +1013,12 @@ export function DocumentHistory({
 const deliveryLabels = { SHIPPED: 'Отгружено', DELIVERED: 'Доставлено' };
 const shipmentWeight = (row: Shipment) =>
   mass(row.items.reduce((n, item) => n + weightInGrams(item.weight), 0n));
+function ReversalNote({ document }: { document?: { number: string } | null }) {
+  return document ? (
+    <small className="cell-note">Сторнировано: {document.number}</small>
+  ) : null;
+}
+
 function ShipmentRows({ admin, path }: { admin: boolean; path: string }) {
   const [params, setParams] = useSearchParams();
   const selected = params.get('document');
@@ -1177,11 +1158,7 @@ function ShipmentRows({ admin, path }: { admin: boolean; path: string }) {
                 >
                   {r.number}
                 </button>
-                {r.reversedBy && (
-                  <small className="cell-note">
-                    Сторнировано: {r.reversedBy.number}
-                  </small>
-                )}
+                <ReversalNote document={r.reversedBy} />
               </>
             ),
           },
@@ -1299,11 +1276,7 @@ function WriteOffRows({ admin, path }: { admin: boolean; path: string }) {
                 {admin && !row.reversedBy && (
                   <CorrectionActions id={row.operationId} />
                 )}
-                {row.reversedBy && (
-                  <small className="cell-note">
-                    Сторнировано: {row.reversedBy.number}
-                  </small>
-                )}
+                <ReversalNote document={row.reversedBy} />
               </>
             ),
           },
@@ -1379,11 +1352,7 @@ export function Corrections() {
               <>
                 <Link to={'?operationId=' + row.operationId}>{row.number}</Link>{' '}
                 · {operationLabel(row.kind)}
-                {row.reversedBy && (
-                  <small className="cell-note">
-                    Сторнировано: {row.reversedBy.number}
-                  </small>
-                )}
+                <ReversalNote document={row.reversedBy} />
               </>
             ),
           },

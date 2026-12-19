@@ -2,7 +2,7 @@ import Dexie, { type EntityTable } from 'dexie';
 import { createContext } from 'react';
 
 export type DraftFields = [string, string][];
-export type Pending = {
+type Pending = {
   key: string;
   body: object;
   summary: string;

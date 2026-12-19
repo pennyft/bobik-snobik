@@ -12,7 +12,7 @@ export function formatGrams(value: bigint): string {
   const absolute = value < 0n ? -value : value;
   return `${value < 0n ? '-' : ''}${absolute / 1000n}.${(absolute % 1000n).toString().padStart(3, '0')}`;
 }
-export interface Movement { operationId: string; effectiveDate: string; createdAt: string; id: string; delta: bigint }
+interface Movement { operationId: string; effectiveDate: string; createdAt: string; id: string; delta: bigint }
 /** Input must contain the complete history for one locked batch, including proposed movements. */
 export function validateHistory(batchDate: string, movements: readonly Movement[]): bigint {
   const groups = new Map<string, Movement>();

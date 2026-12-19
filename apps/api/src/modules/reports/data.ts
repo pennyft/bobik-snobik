@@ -34,7 +34,7 @@ export const reportQuery = z
     pageSize: z.coerce.number().int().min(1).max(100).default(25),
   })
   .refine((q) => !q.dateFrom || !q.dateTo || q.dateFrom <= q.dateTo);
-export type Filter = z.infer<typeof reportQuery>;
+type Filter = z.infer<typeof reportQuery>;
 type Type = z.infer<typeof reportType>;
 type Section = z.infer<typeof sectionType>;
 type DataType = Type | Section;

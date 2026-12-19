@@ -1,12 +1,13 @@
 import { useId, useContext, useEffect, useState, useRef } from 'react';
 import {
+  kg,
   weightInGrams,
   normalizeWeightInput,
   packingGrams,
 } from '@bobik/shared/weight';
 import { api, type Entry } from '../lib/api';
 import { DraftAccess, DraftInput } from '../lib/drafts';
-import { Picker, kg, directoryTitle, type Batch } from './inventory';
+import { Picker, directoryTitle, type Batch } from './inventory';
 import { field, message, RequiredField } from './access/forms';
 import { useList } from './access/admin';
 
@@ -579,6 +580,9 @@ export async function checkShipment(values: FormData) {
   });
   return {
     body,
+    productNames: Object.fromEntries(
+      check.items.map((line) => [line.article, line.skuName]),
+    ),
     summary: [
       check.customer,
       ...details,

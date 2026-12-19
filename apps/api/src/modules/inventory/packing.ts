@@ -2,6 +2,12 @@ import { Prisma, type PrismaClient } from '@prisma/client';
 import { ApiError, type pagination } from '../../lib/http.js';
 import type { z } from 'zod';
 import type { PackingBody, PackWriteOffBody } from './contracts.js';
+import {
+  result,
+  searchFilter,
+  skuItemsMatch,
+  windowed,
+} from './document-queries.js';
 import type { Change } from './service.js';
 import { stockVersion, type loadSkus } from './expenses.js';
 import { formatGrams, MAX_GRAMS } from './domain/ledger.js';
@@ -148,11 +154,11 @@ export async function packedStock(
   db: PrismaClient,
   q: Page & { skuId?: string; skuIds?: string },
 ) {
-  const needle = { contains: q.search, mode: 'insensitive' as const };
+  const needle = searchFilter(q.search);
   const where: Prisma.SkuWhereInput = {
     id: q.skuIds ? { in: q.skuIds.split(',') } : q.skuId,
     stock: { balance: { packs: { gt: 0n } } },
-    OR: q.search
+    OR: needle
       ? [{ article: needle }, { name: needle }, { brand: needle }]
       : undefined,
   };
@@ -162,15 +168,14 @@ export async function packedStock(
         where,
         include: { productType: true, stock: { include: { balance: true } } },
         orderBy: { article: q.sort },
-        skip: (q.page - 1) * q.pageSize,
-        take: q.pageSize,
+        ...windowed(q),
       }),
       db.sku.count({ where }),
     ],
     { isolationLevel: 'RepeatableRead' },
   );
-  return {
-    items: rows.map((s) => {
+  return result(
+    rows.map((s) => {
       const stock = s.stock?.balance;
       if (
         !stock?.packs ||
@@ -195,10 +200,9 @@ export async function packedStock(
         version: stockVersion(s),
       };
     }),
-    page: q.page,
-    pageSize: q.pageSize,
     total,
-  };
+    q,
+  );
 }
 
 export async function packingHistory(
@@ -206,28 +210,13 @@ export async function packingHistory(
   q: Page,
   writeOffsOnly: boolean,
 ) {
-  const needle = { contains: q.search, mode: 'insensitive' as const };
+  const needle = searchFilter(q.search);
   const where: Prisma.PackDocumentWhereInput = {
     operation: {
       reversedBy: null,
       ...(writeOffsOnly ? { kind: 'PACK_WRITE_OFF' as const } : {}),
     },
-    OR: q.search
-      ? [
-          { number: needle },
-          {
-            items: {
-              some: {
-                OR: [
-                  { article: needle },
-                  { skuName: needle },
-                  { productSnapshot: needle },
-                ],
-              },
-            },
-          },
-        ]
-      : undefined,
+    OR: needle ? [{ number: needle }, skuItemsMatch(needle)] : undefined,
   };
   const [rows, total] = await db.$transaction(
     [
@@ -241,8 +230,7 @@ export async function packingHistory(
           { operation: { createdAt: q.sort } },
           { operationId: q.sort },
         ],
-        skip: (q.page - 1) * q.pageSize,
-        take: q.pageSize,
+        ...windowed(q),
       }),
       db.packDocument.count({ where }),
     ],
@@ -270,5 +258,5 @@ export async function packingHistory(
       items: items.map((row) => ({ ...row, wasteKg: row.wasteKg.toFixed(3) })),
     };
   });
-  return { items, total, page: q.page, pageSize: q.pageSize };
+  return result(items, total, q);
 }

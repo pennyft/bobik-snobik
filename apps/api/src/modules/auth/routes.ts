@@ -18,13 +18,13 @@ export const loginName = z
   .min(1)
   .max(80)
   .regex(/^[\p{L}\p{N}_.-]+$/u);
-export const newPassword = z.string().min(12).max(128);
+const newPassword = z.string().min(12).max(128);
 const existingPassword = z.string().min(1).max(128);
-export const loginBody = z.strictObject({
+const loginBody = z.strictObject({
   login: loginName,
   password: existingPassword,
 });
-export const passwordBody = z.strictObject({
+const passwordBody = z.strictObject({
   oldPassword: existingPassword,
   newPassword,
 });

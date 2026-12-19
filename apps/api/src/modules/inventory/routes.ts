@@ -1,4 +1,3 @@
-import { correctionSource } from './service.js';
 import type { PrismaClient } from '@prisma/client';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -13,10 +12,10 @@ import {
 } from '../../lib/http.js';
 import { packedStock, packingHistory } from './packing.js';
 import { skuVersion } from './expenses.js';
-import { reason } from './contracts.js';
 import { audit, rolesOf, type Auth } from '../auth/session.js';
 import {
   packingBody,
+  reason,
   packWriteOffBody,
   ovenBody,
   dryingBody,
@@ -45,7 +44,12 @@ import {
   listOven,
   listReceipts,
 } from './queries.js';
-import { postInventory, roleForRoute, type Command } from './service.js';
+import {
+  correctionSource,
+  postInventory,
+  roleForRoute,
+  type Command,
+} from './service.js';
 import {
   canReadAudit,
   canReadShipments,

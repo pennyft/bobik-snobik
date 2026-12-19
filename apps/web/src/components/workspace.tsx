@@ -40,7 +40,7 @@ export function permissions(roles: Role[]) {
   };
 }
 
-export function Brand() {
+function Brand() {
   return (
     <Link to="/" className="brand">
       <img src="/brand-dog.png" alt="" width={44} height={44} />

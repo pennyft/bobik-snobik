@@ -16,25 +16,15 @@ import {
   SectionHeading,
 } from '../components/workspace';
 import { api, type Page, type Role } from '../lib/api';
-import { weightInGrams } from '@bobik/shared/weight';
+import { kg, weightInGrams } from '@bobik/shared/weight';
 import { mass } from './shipment';
-import { displayDate, kg } from './inventory';
+import { displayDate, operationLabel } from './inventory';
 import { message } from './access/forms';
 
 const headings: Record<Role, string> = {
   A: 'Администрирование',
   P: 'Производство',
   S: 'Отгрузки',
-};
-const names: Record<string, string> = {
-  RECEIPT: 'Приём',
-  OVEN_LOAD: 'В печи',
-  PACKING: 'Фасовка',
-  PACK_WRITE_OFF: 'Брак пачек',
-  PRODUCTION: 'Выпуск',
-  SHIPMENT: 'Отгрузка',
-  WRITE_OFF: 'Списание',
-  CORRECTION: 'Исправление',
 };
 const receipt = { to: '/raw-batches/new', label: 'Приём сырья', icon: Plus };
 const production = {
@@ -152,6 +142,17 @@ function StockLine({
     </Link>
   );
 }
+function PackedStockLine() {
+  return (
+    <StockLine
+      title="Готовая продукция"
+      path="/packed-stock?"
+      to="/packed-stock"
+      packed
+    />
+  );
+}
+
 function DeliveryLinks() {
   const pending = usePreview('/shipments?status=SHIPPED&pageSize=1');
   return (
@@ -189,12 +190,7 @@ function Warehouse({ showDelivery }: { showDelivery: boolean }) {
           path="/batches?kind=PRODUCT&available=true&"
           to="/product-batches"
         />
-        <StockLine
-          title="Готовая продукция"
-          path="/packed-stock?"
-          to="/packed-stock"
-          packed
-        />
+        <PackedStockLine />
       </div>
       <div>
         <h2>
@@ -269,7 +265,7 @@ function Recent({ sales }: { sales: boolean }) {
             label: 'Операция',
             cell: (row) => (
               <span className="status-chip">
-                {row.kind ? names[row.kind] : 'Отгрузка'}
+                {row.kind ? operationLabel(row.kind) : 'Отгрузка'}
               </span>
             ),
           },
@@ -316,7 +312,7 @@ function Recent({ sales }: { sales: boolean }) {
   );
 }
 
-export function Dashboard({ role }: { role: Role; roles: Role[] }) {
+export function Dashboard({ role }: { role: Role }) {
   const actions =
     role === 'A'
       ? [receipt, production, packing, shipment, writeOff]
@@ -339,12 +335,7 @@ export function Dashboard({ role }: { role: Role; roles: Role[] }) {
         <section className="dashboard-panel warehouse-home">
           <div>
             <h2>К отгрузке</h2>
-            <StockLine
-              title="Готовая продукция"
-              path="/packed-stock?"
-              to="/packed-stock"
-              packed
-            />
+            <PackedStockLine />
           </div>
           <DeliveryLinks />
         </section>

@@ -6,7 +6,7 @@ import { ApiError, forbidden } from '../../lib/http.js';
 import { lockAccounts, type Auth } from '../auth/session.js';
 import { pushEndpoint, type Vapid } from './transport.js';
 
-export const endpointSchema = z
+const endpointSchema = z
   .string()
   .max(2048)
   .refine(

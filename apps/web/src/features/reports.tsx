@@ -3,7 +3,8 @@ import { useState, type FormEvent } from 'react';
 import { api, downloadReport, type Entry } from '../lib/api';
 import { DataTable, SectionHeading } from '../components/workspace';
 import { message } from './access/forms';
-import { Picker, kg } from './inventory';
+import { kg } from '@bobik/shared/weight';
+import { Picker } from './inventory';
 import { actionLabels } from './stock-documents';
 
 const types = {

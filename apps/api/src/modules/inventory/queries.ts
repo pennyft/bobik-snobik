@@ -7,6 +7,10 @@ import {
 import {
   canReadShipments,
   documentNumber,
+  firstReceipt,
+  range,
+  result,
+  windowed,
   numbers,
 } from './document-queries.js';
 import { ApiError, forbidden, missing } from '../../lib/http.js';
@@ -65,22 +69,7 @@ const present = (row: Batch) => ({
   quantity: fixed(row.quantity),
   effectiveDate: date(row.effectiveDate),
 });
-type Page = { page: number; pageSize: number };
-const windowed = ({ page, pageSize }: Page) => ({
-  skip: (page - 1) * pageSize,
-  take: pageSize,
-});
-const result = <T>(items: T[], total: number, { page, pageSize }: Page) => ({
-  items,
-  total,
-  page,
-  pageSize,
-});
 type Dates = z.infer<typeof datesQuery>;
-const byDate = ({ dateFrom, dateTo }: Dates): Prisma.DateTimeFilter => ({
-  gte: dateFrom ? new Date(dateFrom) : undefined,
-  lte: dateTo ? new Date(dateTo) : undefined,
-});
 const scope = (kind?: 'RAW' | 'PRODUCT') =>
   kind
     ? Prisma.sql`AND kind = ${kind}::"BatchKind"`
@@ -234,7 +223,7 @@ export async function batchHistory(
     : undefined;
   const where: Prisma.StockMovementWhereInput = {
     batchId: id,
-    effectiveDate: byDate(filter),
+    effectiveDate: range(filter),
     operation: {
       AND: [
         {
@@ -313,7 +302,7 @@ export async function batchHistory(
 export async function listReceipts(db: PrismaClient, filter: Dates) {
   const where: Prisma.ReceiptWhereInput = {
     batchId: filter.batchId,
-    operation: { effectiveDate: byDate(filter), reversedBy: null },
+    operation: { effectiveDate: range(filter), reversedBy: null },
     OR: filter.search
       ? ['batchSnapshot', 'materialSnapshot', 'supplierSnapshot'].map((k) => ({
           [k]: { contains: filter.search, mode: 'insensitive' },
@@ -436,7 +425,7 @@ export async function listOven(
 export async function listProduction(db: PrismaClient, filter: Dates) {
   const needle = { contains: filter.search, mode: 'insensitive' as const };
   const where: Prisma.ProductionRunWhereInput = {
-    operation: { effectiveDate: byDate(filter), reversedBy: null },
+    operation: { effectiveDate: range(filter), reversedBy: null },
     OR: filter.batchId
       ? [
           { inputs: { some: { batchId: filter.batchId } } },
@@ -495,14 +484,7 @@ export async function listProduction(db: PrismaClient, filter: Dates) {
             include: {
               batch: {
                 select: {
-                  receipts: {
-                    select: { materialSnapshot: true },
-                    orderBy: [
-                      { operation: { createdAt: 'asc' } },
-                      { operationId: 'asc' },
-                    ],
-                    take: 1,
-                  },
+                  receipts: firstReceipt,
                 },
               },
             },

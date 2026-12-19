@@ -139,6 +139,21 @@ export function createAuth(prisma: PrismaClient, config: AuthConfig) {
     if (!touched.count) throw unauthorized();
     return record;
   }
+  async function adminMutation<T>(
+    request: FastifyRequest,
+    task: (db: Db, actorId: string) => Promise<T>,
+  ) {
+    return prisma.$transaction(async (db) => {
+      await lockAccounts(db);
+      const { userId } = await session(request, {
+        mutation: true,
+        role: 'A',
+        db,
+      });
+      return task(db, userId);
+    });
+  }
+
   async function issue(db: Db, userId: string) {
     const value = token();
     await db.session.create({
@@ -158,6 +173,7 @@ export function createAuth(prisma: PrismaClient, config: AuthConfig) {
     });
   return {
     session,
+    adminMutation,
     origin,
     issue,
     requestHash,

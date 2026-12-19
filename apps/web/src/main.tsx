@@ -407,12 +407,7 @@ function App() {
           </Routes>
         ) : (
           <Routes>
-            <Route
-              path="/"
-              element={
-                <Dashboard key={role} role={role} roles={account.roles} />
-              }
-            />
+            <Route path="/" element={<Dashboard key={role} role={role} />} />
             <Route
               path="/login"
               element={<Navigate to={notificationPath} replace />}

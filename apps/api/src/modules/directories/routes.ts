@@ -9,9 +9,9 @@ import {
   normalize,
   pagination,
 } from '../../lib/http.js';
-import { audit, lockAccounts, rolesOf, type Auth } from '../auth/session.js';
+import { audit, rolesOf, type Auth } from '../auth/session.js';
 
-export const directoryType = z.enum([
+const directoryType = z.enum([
   'material-types',
   'product-types',
   'suppliers',
@@ -21,8 +21,8 @@ const params = z.strictObject({ type: directoryType });
 const itemParams = params.extend({ id: z.uuid() });
 const productTypeId = z.uuid().optional();
 const name = z.string().trim().min(1).max(120);
-export const createDirectoryBody = z.strictObject({ name, productTypeId });
-export const patchDirectoryBody = z
+const createDirectoryBody = z.strictObject({ name, productTypeId });
+const patchDirectoryBody = z
   .strictObject({
     name: name.optional(),
     productTypeId: z.uuid().nullable().optional(),
@@ -84,6 +84,21 @@ const table = (
   db: Prisma.TransactionClient,
   type: z.infer<typeof directoryType>,
 ): Directory => db[field[type]];
+async function checkMaterialLink(
+  db: Prisma.TransactionClient,
+  type: z.infer<typeof directoryType>,
+  link: string | null | undefined,
+) {
+  if (!link) return;
+  if (
+    type !== 'material-types' ||
+    !(await db.productType.findUnique({
+      where: { id: link, active: true },
+    }))
+  )
+    throw forbidden();
+}
+
 const display = ({ id, name, active, createdAt, productTypeId }: Row) => ({
   productTypeId,
   id,
@@ -137,13 +152,7 @@ export function registerDirectories(
       handler: async (request) => {
         const data = sku.parse(request.body);
         const id = updating ? idParams.parse(request.params).id : undefined;
-        return prisma.$transaction(async (db) => {
-          await lockAccounts(db);
-          const { userId } = await auth.session(request, {
-            role: 'A',
-            mutation: true,
-            db,
-          });
+        return auth.adminMutation(request, async (db, userId) => {
           if (id)
             await db.$queryRaw`SELECT id FROM skus WHERE id=${id}::uuid FOR UPDATE`;
           const before = id
@@ -254,21 +263,8 @@ export function registerDirectories(
       const { name, productTypeId: link } = createDirectoryBody.parse(
         request.body,
       );
-      const row = await prisma.$transaction(async (db) => {
-        await lockAccounts(db);
-        const { userId } = await auth.session(request, {
-          mutation: true,
-          role: 'A',
-          db,
-        });
-        if (
-          link &&
-          (type !== 'material-types' ||
-            !(await db.productType.findUnique({
-              where: { id: link, active: true },
-            })))
-        )
-          throw forbidden();
+      const row = await auth.adminMutation(request, async (db, userId) => {
+        await checkMaterialLink(db, type, link);
         const row = await table(db, type).create({
           data: { productTypeId: link, name, nameNormalized: normalize(name) },
         });
@@ -291,25 +287,12 @@ export function registerDirectories(
         active,
         productTypeId: link,
       } = patchDirectoryBody.parse(request.body);
-      return prisma.$transaction(async (db) => {
-        await lockAccounts(db);
-        const { userId } = await auth.session(request, {
-          mutation: true,
-          role: 'A',
-          db,
-        });
+      return auth.adminMutation(request, async (db, userId) => {
         if (link === null && type !== 'material-types') throw forbidden();
         const before = await table(db, type).findUniqueOrThrow({
           where: { id },
         });
-        if (
-          link &&
-          (type !== 'material-types' ||
-            !(await db.productType.findUnique({
-              where: { id: link, active: true },
-            })))
-        )
-          throw forbidden();
+        await checkMaterialLink(db, type, link);
         const row = await table(db, type).update({
           where: { id },
           data: {

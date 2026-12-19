@@ -1,5 +1,5 @@
 import type { Prisma, PrismaClient, RoleCode } from '@prisma/client';
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { accountSchema, contract, pageSchema } from '../../app/openapi.js';
 import {
@@ -14,7 +14,6 @@ import { hashPassword, temporaryPassword } from '../auth/password.js';
 import {
   audit,
   includeRoles,
-  lockAccounts,
   publicUser,
   rolesOf,
   type Auth,
@@ -26,12 +25,12 @@ const roles = z
   .min(1)
   .max(3)
   .refine((value) => new Set(value).size === value.length);
-export const createUserBody = z.strictObject({
+const createUserBody = z.strictObject({
   login: loginName,
   displayName,
   roles,
 });
-export const patchUserBody = z
+const patchUserBody = z
   .strictObject({
     displayName: displayName.optional(),
     roles: roles.optional(),
@@ -48,20 +47,6 @@ export function registerUsers(
   prisma: PrismaClient,
   auth: Auth,
 ) {
-  async function mutate<T>(
-    request: FastifyRequest,
-    task: (db: Prisma.TransactionClient, actorId: string) => Promise<T>,
-  ) {
-    return prisma.$transaction(async (db) => {
-      await lockAccounts(db);
-      const { userId } = await auth.session(request, {
-        mutation: true,
-        role: 'A',
-        db,
-      });
-      return task(db, userId);
-    });
-  }
   app.get(
     '/users',
     contract({ query: pagination, response: pageSchema(accountSchema) }),
@@ -104,7 +89,7 @@ export function registerUsers(
       await auth.session(request, { mutation: true, role: 'A' });
       const password = temporaryPassword();
       const passwordHash = await hashPassword(password);
-      const user = await mutate(request, async (db, actorId) => {
+      const user = await auth.adminMutation(request, async (db, actorId) => {
         const result = await db.user.create({
           data: {
             loginNormalized: normalize(body.login),
@@ -132,7 +117,7 @@ export function registerUsers(
     async (request) => {
       const { id } = idParams.parse(request.params);
       const body = patchUserBody.parse(request.body);
-      return mutate(request, async (db, actorId) => {
+      return auth.adminMutation(request, async (db, actorId) => {
         const current = await db.user.findUnique({
           where: { id },
           include: includeRoles,
@@ -200,7 +185,7 @@ export function registerUsers(
       await auth.session(request, { mutation: true, role: 'A' });
       const password = temporaryPassword();
       const passwordHash = await hashPassword(password);
-      await mutate(request, async (db, actorId) => {
+      await auth.adminMutation(request, async (db, actorId) => {
         await db.user.update({
           where: { id },
           data: { passwordHash, mustChangePassword: true },

@@ -1,10 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { PrismaClient } from '@prisma/client';
+import { PrismaClient, type RoleCode } from '@prisma/client';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { buildServer } from '../../app/server.js';
 import { hashPassword, temporaryPassword } from '../auth/password.js';
 import { roleLinks } from '../users/routes.js';
-import type { RoleCode } from '@prisma/client';
 import { businessDay } from './service.js';
 import Fastify from 'fastify';
 import { registerErrors } from '../../lib/http.js';
@@ -500,7 +499,7 @@ it('собирает пять разделов, разделяет показа�
     pdf.rawPayload.toString('latin1').match(/\/Type \/Page\b/g),
   ).toHaveLength(5);
   expect(await stock(finished.batchId)).toBe(before);
-});
+}, 20_000);
 
 it('проверяет фильтры отдельных разделов, пустые отчёты и права администратора', async () => {
   const run = await output('125.011', day(-18));

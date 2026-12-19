@@ -15,7 +15,7 @@ import type {
   ReceiptBody,
 } from './contracts.js';
 import { formatGrams, parseWeight, validateHistory } from './domain/ledger.js';
-import { numbers, documentNumber } from './document-queries.js';
+import { numbers, documentNumber, firstReceipt } from './document-queries.js';
 import {
   prepareExpense,
   loadSkus,
@@ -987,14 +987,7 @@ async function loadOriginal(db: Db, id: string, history = false) {
           batch: {
             include: {
               balance: true,
-              receipts: {
-                select: { materialSnapshot: true },
-                orderBy: [
-                  { operation: { createdAt: 'asc' } },
-                  { operationId: 'asc' },
-                ],
-                take: 1,
-              },
+              receipts: firstReceipt,
             },
           },
         },
