@@ -1141,6 +1141,7 @@ function ShipmentRows({ admin, path }: { admin: boolean; path: string }) {
         label="История отгрузок"
         rows={list.result?.items ?? []}
         identify={(row) => row.operationId}
+        onRowClick={(row) => select(row.number)}
         columns={[
           {
             label: 'Документ',

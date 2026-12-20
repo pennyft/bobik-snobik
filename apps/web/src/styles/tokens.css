@@ -451,6 +451,12 @@ img {
 .data-table tbody tr:hover {
   background: var(--background);
 }
+.data-table .clickable-row {
+  cursor: pointer;
+}
+.data-table .clickable-row:active {
+  background: var(--active);
+}
 .data-table td a {
   display: inline-flex;
   align-items: center;
@@ -745,12 +751,21 @@ textarea {
 .password-input {
   position: relative;
 }
-.password-input:has(button) input {
-  padding-right: 48px;
+.password-input:has(.password-toggle) input[data-password] {
+  padding-inline-end: 48px;
 }
-.password-input .password-toggle {
+.password-input:has(.password-toggle) input::-ms-reveal {
+  display: none;
+}
+.password-input button.password-toggle {
   position: absolute;
-  inset: 0 0 0 auto;
+  inset: 0 1px 0 auto;
+  background: transparent;
+  border: 0;
+  outline-offset: -5px;
+}
+.password-toggle:hover {
+  color: var(--muted);
 }
 .stock-line {
   --line-padding: clamp(12px, 3vw, 18px);

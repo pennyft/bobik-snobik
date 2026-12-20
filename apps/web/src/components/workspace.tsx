@@ -388,12 +388,14 @@ export function DataTable<T>({
   columns,
   identify,
   label,
+  onRowClick,
 }: {
   layout?: 'batch' | 'packed' | 'oven' | 'document' | 'shipment' | 'recent';
   rows: T[];
   columns: Column<T>[];
   identify: (row: T) => string;
   label: string;
+  onRowClick?: (row: T) => void;
 }) {
   if (!rows.length) return null;
   return (
@@ -419,7 +421,25 @@ export function DataTable<T>({
         </thead>
         <tbody>
           {rows.map((row) => (
-            <tr key={identify(row)}>
+            <tr
+              key={identify(row)}
+              className={onRowClick ? 'clickable-row' : undefined}
+              onClick={
+                onRowClick &&
+                ((event) => {
+                  if (
+                    event.defaultPrevented ||
+                    (event.target instanceof Element &&
+                      event.target.closest(
+                        'button, a, input, select, textarea, summary',
+                      )) ||
+                    window.getSelection()?.isCollapsed === false
+                  )
+                    return;
+                  onRowClick(row);
+                })
+              }
+            >
               {columns.map((column) => (
                 <td
                   key={column.label}

@@ -169,8 +169,17 @@ async function seedWorkflow(
 test('администратор входит и управляет справочниками', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 800 });
   await page.goto('/login');
+  const password = page.getByLabel('Пароль', { exact: true });
+  const eye = page.getByRole('button', { name: 'Показать пароль' });
+  await eye.hover();
+  await expect(eye).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  await expect(password).toHaveCSS('padding-right', '48px');
+  await eye.click();
+  await expect(password).toHaveAttribute('type', 'text');
+  await page.getByRole('button', { name: 'Скрыть пароль' }).click();
+  await expect(password).toHaveAttribute('type', 'password');
   await page.getByLabel('Логин').fill(administrator.login);
-  await page.getByLabel('Пароль', { exact: true }).fill(administrator.password);
+  await password.fill(administrator.password);
   await page.getByRole('button', { name: 'Войти' }).click();
   await section(page, 'Справочники');
   const directory = `Тестовый справочник ${randomUUID()}`;
@@ -956,7 +965,9 @@ test('статус доставки и восстановление чернов
   await expect(
     page.getByRole('button', { name: new RegExp(shipped) }),
   ).toBeVisible();
-  await page.getByRole('button', { name: /^О-/ }).first().click();
+  const shipment = page.getByRole('row').filter({ hasText: shipped });
+  await shipment.getByText('Тестовый получатель', { exact: true }).click();
+  await expect(page.locator('.shipment-detail h2')).toContainText(shipped);
   await expect(page.getByText('Итого 1,05 кг')).toBeVisible();
   const confirm = page.getByRole('button', { name: 'Подтвердить доставку' });
   await confirm.click();
@@ -1057,7 +1068,12 @@ test('администратор снимает доставку с причин
   await page.getByRole('link', { name: 'Доставлено', exact: true }).click();
   const status = page.getByRole('combobox', { name: 'Статус доставки' });
   await expect(status).toHaveValue('DELIVERED');
-  await page.getByRole('button', { name: new RegExp(delivered) }).click();
+  const card = page.getByRole('row').filter({ hasText: delivered });
+  await card.click({ position: { x: 4, y: 6 } });
+  await expect(page.locator('.shipment-detail h2')).toContainText(delivered);
+  await page.getByRole('button', { name: 'К отгрузкам' }).click();
+  await card.getByRole('button', { name: delivered }).press('Enter');
+  await expect(page.locator('.shipment-detail h2')).toContainText(delivered);
   const undo = page.getByRole('button', {
     name: 'Снять подтверждение доставки',
   });
