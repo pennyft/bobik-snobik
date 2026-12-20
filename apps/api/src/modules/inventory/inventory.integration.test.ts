@@ -785,16 +785,48 @@ it('управление номенклатурой без бренда, арх�
     { productTypeId: null },
   );
   expect(unlink.json(), unlink.body).toMatchObject({ productTypeId: null });
+  const ovenId = (await loadOven(batch, '2')).balances[1]!.batchId;
+  const finish = { ovenId, weight: '1' };
+  expect((await post('/drying', producer, finish)).statusCode).toBe(400);
+  const pathProduct = '/directories/product-types/' + productId;
+  await route('PATCH', pathProduct, admin, { active: false });
+  const body = { ...finish, productTypeId: productId };
+  expect((await post('/drying', producer, body)).json().error.code).toBe(
+    'DIRECTORY_UNAVAILABLE',
+  );
+  expect(await stock(ovenId)).toBe('2.000');
+  await route('PATCH', pathProduct, admin, { active: true });
+  await posted(await post('/drying', producer, body));
+  expect(await stock(productId)).toBe('1.000');
+  expect(await stock(ovenId)).toBe('0.000');
   expect(
-    (
-      await post('/drying', producer, {
-        ovenId: (await loadOven(batch, '2')).balances[1]!.batchId,
-        productTypeId: productId,
-        weight: '1',
-      })
-    ).statusCode,
-  ).toBe(409);
+    (await db.materialType.findUniqueOrThrow({ where: { id: materialId } }))
+      .productTypeId,
+  ).toBeNull();
   expect(await stock(batch)).toBe('0.000');
+});
+it('выбор при сушке и исправлении меняет выход конкретной загрузки, сохраняя подсказку для сырья', async () => {
+  await createPair();
+  const { batchId } = await receive('4');
+  const material = materialId;
+  const linked = productId;
+  await createPair();
+  const run = await dry(batchId, '2', '1.501');
+  expect(await stock(productId)).toBe('1.501');
+  const { ovenId } = await db.productionRun.findUniqueOrThrow({
+    where: { operationId: run.operationId },
+  });
+  await amend(run.operationId, 'PRODUCTION', {
+    inputs: [{ batchId: ovenId, weight: '2' }],
+    outputs: [{ productTypeId: linked, weight: '1.501' }],
+  });
+  expect(await stock(productId)).toBe('0.000');
+  expect(await stock(linked)).toBe('1.501');
+  expect(await stock(batchId)).toBe('2.000');
+  expect(
+    (await db.materialType.findUniqueOrThrow({ where: { id: material } }))
+      .productTypeId,
+  ).toBe(linked);
 });
 it('пополняет партию по составному ключу и суммирует выпуск без распределения по партиям', async () => {
   await createPair();
@@ -821,9 +853,14 @@ it('пополняет партию по составному ключу и су
     weight: '1.501',
     batchNumber: '012',
   };
-  expect((await post('/drying', producer, finish)).json().error.code).toBe(
-    'PRODUCT_MAPPING',
-  );
+  expect(
+    (
+      await post('/drying', producer, {
+        ...finish,
+        productTypeId: randomUUID(),
+      })
+    ).json().error.code,
+  ).toBe('DIRECTORY_UNAVAILABLE');
   const results = await Promise.all([
     post('/drying', producer, { ...finish, productTypeId: first }).then(posted),
     dry(raw, '2', '1.501', '012', admin, first),

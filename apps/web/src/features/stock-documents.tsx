@@ -775,7 +775,7 @@ function EditOriginal({ id, cancel }: { id: string; cancel: boolean }) {
       prepare={async (values) => {
         const reason = requiredReason(values, 'correctionReason');
         if (!cancel && kind === 'PRODUCTION' && !field(values, 'product'))
-          throw Error('Проверьте партию и соответствие сушёной продукции.');
+          throw Error('Выберите вид сушёной продукции.');
         if (
           !cancel &&
           kind === 'SHIPMENT' &&
@@ -853,15 +853,10 @@ function EditOriginal({ id, cancel }: { id: string; cancel: boolean }) {
                 name="batchLabel"
                 value={source.labels[source.ovenId]}
               />
-              <input
-                type="hidden"
+              <Directory
+                type="product-types"
+                label="Сушёная продукция"
                 name="product"
-                value={field(initial, 'product')}
-              />
-              <input
-                type="hidden"
-                name="productLabel"
-                value={field(initial, 'productLabel')}
               />
               <input
                 type="hidden"

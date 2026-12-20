@@ -106,7 +106,6 @@ type Load = {
   name: string;
   number: string;
   weight: string;
-  productId?: string;
 };
 function StockLine({
   to,
@@ -199,20 +198,10 @@ function Warehouse({ showDelivery }: { showDelivery: boolean }) {
         </h2>
         <PreviewNotice status={oven} empty="Активных загрузок нет" />
         {oven.items?.map((row) => (
-          <Link
-            key={row.id}
-            to={
-              row.productId
-                ? '/production/finish?ovenId=' + row.id
-                : '/production'
-            }
-          >
+          <Link key={row.id} to={'/production/finish?ovenId=' + row.id}>
             <span>
               {row.name}
-              <small>
-                {row.number} ·{' '}
-                {row.productId ? 'Завершить сушку' : 'Нет соответствия'}
-              </small>
+              <small>{row.number} · Завершить сушку</small>
             </span>
             <strong>{kg(row.weight)}</strong>
             <ArrowRight size={16} />

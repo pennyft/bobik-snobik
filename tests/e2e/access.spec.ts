@@ -84,10 +84,7 @@ test.beforeAll(async ({ browser, baseURL }) => {
   await expect(employee.getByRole('navigation')).toBeVisible();
   await employee.close();
 });
-async function seedWorkflow(
-  page: Page,
-  purpose: 'raw' | 'pack' | 'ship' | 'delivered',
-) {
+async function workflowApi(page: Page) {
   const origin = new URL(page.url()).origin;
   const csrf = (await (await page.request.get('/api/v1/auth/csrf')).json())
     .csrfToken;
@@ -114,6 +111,13 @@ async function seedWorkflow(
     expect(res.ok(), path + ' ' + res.status()).toBeTruthy();
     return res.json();
   };
+  return { entry, get, post };
+}
+async function seedWorkflow(
+  page: Page,
+  purpose: 'raw' | 'pack' | 'ship' | 'delivered',
+) {
+  const { entry, get, post } = await workflowApi(page);
   const raw = async (batchNumber: string, weight: string) =>
     post('receipts', {
       batchNumber,
@@ -174,7 +178,10 @@ test('администратор входит и управляет справо
   await chooseOption(page, 'Справочник', 'Виды сырья');
   await createRow.getByText('Добавить запись').click();
   await createRow
-    .getByRole('combobox', { name: 'Сушёная продукция', exact: true })
+    .getByRole('combobox', {
+      name: 'Сушёная продукция по умолчанию',
+      exact: true,
+    })
     .selectOption({ label: 'Тестовая продукция' });
   await createRow.getByLabel('Название').fill(directory);
   await createRow.getByRole('button', { name: 'Добавить' }).click();
@@ -238,8 +245,10 @@ async function sendToOven(page: Page, amount: string) {
   );
   await page.getByRole('link', { name: 'Завершить сушку' }).click();
   await expect(
-    page.getByText('Тестовая продукция', { exact: true }),
-  ).toBeVisible();
+    page
+      .getByRole('combobox', { name: 'Сушёная продукция' })
+      .locator('option:checked'),
+  ).toHaveText('Тестовая продукция');
   await page.getByLabel('Номер партии').fill('Г-' + Date.now());
 }
 test('принимает сырьё, проводит выпуск и восстанавливает результат после обрыва ответа', async ({
@@ -1474,4 +1483,62 @@ test('Фасовка нескольких товаров, офлайн-черн�
     page.getByRole('table', { name: 'Фасовка', exact: true }),
   ).toBeVisible();
   expect(overflow).toEqual([]);
+});
+
+test('сушка без привязки предлагает варианты, сохраняет выбор и допускает замену через поиск', async ({
+  page,
+}) => {
+  await page.goto('/login');
+  await page.getByLabel('Логин').fill(administrator.login);
+  await page.getByLabel('Пароль', { exact: true }).fill(administrator.password);
+  await page.getByRole('button', { name: 'Войти' }).click();
+  await expect(page.getByRole('navigation')).toBeVisible();
+  const { entry, post: create } = await workflowApi(page);
+  const one = await create('directories/product-types', {
+    name: 'Срез (образец)',
+  });
+  const two = await create('directories/product-types', {
+    name: 'Образец целый',
+  });
+  const material = await create('directories/material-types', {
+    name: 'Образец КРС. СЫРЬЕ',
+  });
+  const raw = await create('receipts', {
+    materialTypeId: material.id,
+    supplierId: await entry('suppliers', 'Тестовый поставщик'),
+    weight: '2',
+    batchNumber: 'С-Выбор',
+  });
+  const batchId = raw.balances[0].batchId;
+  await create('oven-loads', { batchId, weight: '2' });
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto('/production?batchId=' + batchId);
+  await page.getByRole('link', { name: 'Завершить сушку' }).click();
+  const picker = page.getByRole('combobox', { name: 'Сушёная продукция' });
+  await expect(picker).toHaveValue('');
+  await expect(page.getByRole('button', { name: one.name })).toBeVisible();
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(360);
+  await page.getByRole('button', { name: two.name }).click();
+  await expect(picker).toHaveValue(two.id);
+  await saveDraft(page);
+  await page.reload();
+  await expect(picker).toHaveValue(two.id);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await picker.click();
+  const dialog = page.getByRole('dialog', { name: 'Сушёная продукция' });
+  await dialog.getByRole('searchbox').fill('Срез');
+  await dialog.getByRole('button', { name: one.name }).click();
+  await expect(picker).toHaveValue(one.id);
+  await page.getByLabel('Вес выпуска, кг').fill('1,125');
+  await page.getByLabel('Номер партии').fill('Г-Выбор');
+  await page.getByRole('button', { name: 'Проверить данные' }).click();
+  await expect(
+    page.getByText('Высушено: ' + one.name, { exact: false }),
+  ).toBeVisible();
+  await page
+    .getByRole('button', { name: 'Завершить сушку', exact: true })
+    .click();
+  await expect(resultBalance(page, one.name)).toContainText('1,125 кг');
 });

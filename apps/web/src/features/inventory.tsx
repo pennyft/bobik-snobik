@@ -715,6 +715,7 @@ export function Picker<T extends { id: string }>({
   metadata,
   emptyLabel,
   shared,
+  suggest,
 }: {
   path: string;
   label: string;
@@ -728,6 +729,7 @@ export function Picker<T extends { id: string }>({
   metadata?: (item: T) => Omit<Option, 'id' | 'title'>;
   emptyLabel?: string;
   shared?: FirstPage<T>;
+  suggest?: (title: string) => boolean;
 }) {
   const access = useContext(DraftAccess);
   const fields = new URLSearchParams(useContext(DraftInput));
@@ -774,6 +776,14 @@ export function Picker<T extends { id: string }>({
     };
   }, [online, userId, path, optionSignature]);
   const choices = online ? options : (cached?.options ?? []);
+  const suggested =
+    suggest && !selected && !list.search
+      ? choices.filter((item) => suggest(item.title)).slice(0, 4)
+      : [];
+  function pick(id: string, option?: Option) {
+    onPick?.(id, option);
+    setSelected(option);
+  }
   const chosen =
     fields.get(name) === selected?.id
       ? selected
@@ -798,13 +808,25 @@ export function Picker<T extends { id: string }>({
           name={name}
           placeholder={optional ? (emptyLabel ?? 'Все') : 'Выберите из списка'}
           required={!optional}
-          onPick={(id, option) => {
-            onPick?.(id, option);
-            setSelected(option);
-          }}
+          onPick={pick}
         />
       </RequiredField>
       <input type="hidden" name={`${name}Label`} value={chosen?.title ?? ''} />
+      {suggested.length > 0 && (
+        <div className="toolbar" role="group" aria-label="Похожие названия">
+          {suggested.map((option) => (
+            <button
+              key={option.id}
+              className="secondary"
+              type="button"
+              data-draft-row
+              onClick={() => pick(option.id, option)}
+            >
+              {option.title}
+            </button>
+          ))}
+        </div>
+      )}
 
       {!online && (
         <small>

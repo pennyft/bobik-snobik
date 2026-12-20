@@ -671,15 +671,18 @@ async function prepareProduction(
   });
   if (!product?.active)
     throw conflict('DIRECTORY_UNAVAILABLE', 'Выберите активный вид продукции');
-  await db.$queryRaw`SELECT id FROM material_types WHERE id=${raw.materialTypeId}::uuid FOR SHARE`;
-  const material = await db.materialType.findUniqueOrThrow({
-    where: { id: raw.materialTypeId! },
-  });
-  if (material.productTypeId !== product.id)
-    throw conflict(
-      'PRODUCT_MAPPING',
-      'Проверьте соответствие сырья и сушёной продукции в справочнике',
-    );
+  // Only corrections of legacy direct releases require the original mapping.
+  if (!fromOven) {
+    await db.$queryRaw`SELECT id FROM material_types WHERE id=${raw.materialTypeId}::uuid FOR SHARE`;
+    const material = await db.materialType.findUniqueOrThrow({
+      where: { id: raw.materialTypeId! },
+    });
+    if (material.productTypeId !== product.id)
+      throw conflict(
+        'PRODUCT_MAPPING',
+        'Проверьте соответствие сырья и сушёной продукции в справочнике',
+      );
+  }
   const number =
     body.batchNumber ?? (await batchNumber(db, 'PRODUCT', preview));
   const prior = await db.batch.findUnique({

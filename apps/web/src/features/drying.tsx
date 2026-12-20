@@ -8,7 +8,7 @@ import {
   weightInGrams,
   normalizeWeightInput,
 } from '@bobik/shared/weight';
-import { api, type Page } from '../lib/api';
+import { api, type Entry, type Page } from '../lib/api';
 import {
   DraftInput,
   DraftAccess,
@@ -22,6 +22,8 @@ import { field, message, RequiredField } from './access/forms';
 import {
   BatchNumber,
   DraftText,
+  Picker,
+  directoryTitle,
   PostingForm,
   ProductionHistory,
   CorrectionActions,
@@ -130,14 +132,12 @@ function ActiveLoads({
           {
             label: 'Сушка',
             cell: (row) =>
-              !row.productId ? (
-                <span>Укажите соответствие в справочнике сырья</span>
-              ) : canPost ? (
+              canPost ? (
                 <Link className="button secondary" to={finishPath(row.id)}>
                   Завершить сушку
                 </Link>
               ) : (
-                row.productName
+                (row.productName ?? 'В печи')
               ),
           },
           ...(admin
@@ -166,11 +166,18 @@ async function activeLoad(id: string) {
     throw Error(
       'Загрузка уже закрыта или недоступна. Проверьте историю выпуска.',
     );
-  if (!load.productId)
-    throw Error(
-      'Нет активного соответствия в справочнике сырья. Обратитесь к администратору.',
-    );
   return load;
+}
+
+const productsPath = '/directories/product-types?pageSize=100';
+function productWords(name: string) {
+  return (
+    name
+      .toLowerCase()
+      .replaceAll('ё', 'е')
+      .match(/[\p{L}]{4,}/gu)
+      ?.filter((word) => word !== 'сырье') ?? []
+  );
 }
 
 export function FinishDrying() {
@@ -202,7 +209,8 @@ export function FinishDrying() {
           stored.id !== id ||
           typeof stored.weight !== 'string' ||
           typeof stored.name !== 'string' ||
-          typeof stored.productName !== 'string'
+          (stored.productName !== null &&
+            typeof stored.productName !== 'string')
         )
           throw Error('Не удалось проверить сохранённую загрузку.');
         if (active) setLoad(stored);
@@ -264,24 +272,55 @@ export function FinishDrying() {
     ) : (
       <p role="status">Проверяем загрузку…</p>
     );
+  const words = new Set(productWords(load.name));
   return (
     <PostingForm
+      key={load.id}
       mode="drying"
+      initialFields={
+        load.productId && load.productName
+          ? [
+              ['product', load.productId],
+              ['productLabel', load.productName],
+            ]
+          : undefined
+      }
       title="Завершить сушку"
       confirmLabel="Завершить сушку"
       prepare={async (values) => {
         const output = weight(values, 'output');
         const batchNumber = field(values, 'batchNumber').trim();
         if (!batchNumber) throw Error('Введите номер партии');
+        const productTypeId = field(values, 'product');
+        const productName = field(values, 'productLabel');
+        if (!productTypeId || !productName)
+          throw Error('Выберите сушёную продукцию.');
         const current = await activeLoad(load.id);
-        if (load.productId !== current.productId)
-          throw Error('Соответствие изменилось. Откройте загрузку повторно.');
+        if (
+          current.productId !== productTypeId ||
+          current.productName !== productName
+        ) {
+          const page = await api<Page<Entry>>(
+            productsPath + '&search=' + encodeURIComponent(productName),
+          );
+          if (
+            !page.items.some(
+              (item) =>
+                item.active &&
+                item.id === productTypeId &&
+                item.name === productName,
+            )
+          )
+            throw Error(
+              'Вид продукции изменился или перенесён в архив. Выберите его заново.',
+            );
+        }
         const validation = productionWeightError(current.weight, output);
         if (validation) throw Error(validation);
         return {
           body: {
             ovenId: current.id,
-            productTypeId: current.productId,
+            productTypeId,
             weight: output,
             batchNumber,
           },
@@ -294,7 +333,7 @@ export function FinishDrying() {
             '\nИз печи: ' +
             kg(current.weight) +
             '\nВысушено: ' +
-            current.productName +
+            productName +
             ' · ' +
             kg(output) +
             ' · партия ' +
@@ -313,9 +352,15 @@ export function FinishDrying() {
       </p>
       <p>
         Загружено: <strong>{kg(load.weight)}</strong>
-        <br />
-        Сушёная продукция: <strong>{load.productName}</strong>
       </p>
+      <Picker<Entry>
+        path={productsPath}
+        label="Сушёная продукция"
+        name="product"
+        eligible={(item) => item.active}
+        title={directoryTitle}
+        suggest={(name) => productWords(name).some((word) => words.has(word))}
+      />
       <Yield loaded={load.weight} />
       <BatchNumber manual />
     </PostingForm>

@@ -227,9 +227,13 @@ function ProductFields({ type, row }: { type: Directory; row?: RecordRow }) {
       <Picker
         path="/directories/product-types"
         name="productTypeId"
-        label="Сушёная продукция"
+        label={
+          type === 'material-types'
+            ? 'Сушёная продукция по умолчанию'
+            : 'Сушёная продукция'
+        }
         optional={type === 'material-types'}
-        emptyLabel="Без соответствия"
+        emptyLabel="Выбор при завершении сушки"
         title={directoryTitle}
         eligible={(item) => item.active}
         initial={
@@ -342,7 +346,7 @@ function DirectoryList({ type, manage }: { type: Directory; manage: boolean }) {
                     {type === 'material-types' &&
                       !row.productName &&
                       row.active &&
-                      'Не связано с продукцией · '}
+                      'Выбор при завершении сушки · '}
                     {row.productName && row.productName + ' · '}
                     {row.active ? 'Активна' : 'В архиве'}
                   </small>
