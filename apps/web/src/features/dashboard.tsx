@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router';
+import { Link, useNavigate } from 'react-router';
 import {
   ArrowRight,
   PackagePlus,
+  PackageOpen,
   ArrowUpRight,
   Factory,
   History,
@@ -25,12 +26,18 @@ const headings: Record<Role, string> = {
   A: 'Администрирование',
   P: 'Производство',
   S: 'Отгрузки',
+  M: 'Руководитель',
 };
 const receipt = { to: '/raw-batches/new', label: 'Приём сырья', icon: Plus };
 const production = {
   to: '/production/new',
   label: 'Загрузить печь',
   icon: Factory,
+};
+const unload = {
+  to: '/production/finish',
+  label: 'Выгрузить из печи',
+  icon: PackageOpen,
 };
 const packing = { to: '/packing/new', label: 'Фасовать', icon: PackagePlus };
 const shipment = {
@@ -102,6 +109,7 @@ function PreviewNotice({
 }
 
 type Load = {
+  createdAt: string;
   id: string;
   name: string;
   number: string;
@@ -201,7 +209,13 @@ function Warehouse({ showDelivery }: { showDelivery: boolean }) {
           <Link key={row.id} to={'/production/finish?ovenId=' + row.id}>
             <span>
               {row.name}
-              <small>{row.number} · Завершить сушку</small>
+              <small>
+                {row.number} ·{' '}
+                {new Date(row.createdAt).toLocaleString('ru-RU', {
+                  timeZone: 'Europe/Minsk',
+                })}{' '}
+                · Выгрузить
+              </small>
             </span>
             <strong>{kg(row.weight)}</strong>
             <ArrowRight size={16} />
@@ -223,10 +237,16 @@ type Operation = {
   actor: string;
   effectiveDate: string;
   customerSnapshot?: string;
+  totalWeight?: string;
   reversedBy?: unknown;
   status?: string;
 };
 function Recent({ sales }: { sales: boolean }) {
+  const navigate = useNavigate();
+  const detail = (row: Operation) =>
+    sales
+      ? `/shipments?document=${encodeURIComponent(row.number)}`
+      : `/admin/corrections?operationId=${row.operationId}`;
   const target = sales ? '/shipments' : '/admin/corrections';
   const status = usePreview<Operation>(
     `${sales ? '/shipments' : '/admin/operations'}?sort=desc&pageSize=6${sales ? '' : '&activeOnly=true'}`,
@@ -248,40 +268,42 @@ function Recent({ sales }: { sales: boolean }) {
         rows={status.items ?? []}
         identify={(row) => row.operationId}
         layout="recent"
+        onRowClick={sales ? (row) => void navigate(detail(row)) : undefined}
         label={title}
         columns={[
           {
-            label: 'Операция',
-            cell: (row) => (
-              <span className="status-chip">
-                {row.kind ? operationLabel(row.kind) : 'Отгрузка'}
-              </span>
-            ),
+            label: sales ? 'Вес' : 'Операция',
+            cell: (row) =>
+              sales ? (
+                <strong className="numeric">
+                  {row.totalWeight && kg(row.totalWeight)}
+                </strong>
+              ) : (
+                <span className="status-chip">
+                  {row.kind && operationLabel(row.kind)}
+                </span>
+              ),
           },
           {
             label: 'Документ',
-            cell: (row) => (
-              <Link
-                to={
-                  sales
-                    ? `/shipments?document=${encodeURIComponent(row.number)}`
-                    : `/admin/corrections?operationId=${row.operationId}`
-                }
-              >
-                {row.number}
-              </Link>
-            ),
+            cell: (row) => <Link to={detail(row)}>{row.number}</Link>,
           },
           ...(sales
             ? [
                 {
                   label: 'Доставка',
-                  cell: (row: Operation) =>
-                    row.reversedBy
-                      ? 'Отменена'
-                      : row.status === 'DELIVERED'
-                        ? 'Доставлено'
-                        : 'Ожидает',
+                  cell: (row: Operation) => (
+                    <span
+                      className="status-chip"
+                      data-status={row.reversedBy ? 'REVERSED' : row.status}
+                    >
+                      {row.reversedBy
+                        ? 'Отменена'
+                        : row.status === 'DELIVERED'
+                          ? 'Доставлено'
+                          : 'Отгружено'}
+                    </span>
+                  ),
                 },
                 {
                   label: 'Получатель',
@@ -306,12 +328,13 @@ export function Dashboard({ role }: { role: Role }) {
     role === 'A'
       ? [receipt, production, packing, shipment, writeOff]
       : role === 'P'
-        ? [receipt, production, packing, writeOff]
-        : [shipment, writeOff, journal];
+        ? [receipt, production, unload, packing, writeOff]
+        : [shipment, journal, writeOff];
   const [primary, ...shortcuts] = actions;
   return (
     <div className={`dashboard dashboard-${role}`}>
       <SectionHeading
+        pinned={role !== 'A'}
         title={headings[role]}
         action={primary && <NavigationTile {...primary} />}
       />

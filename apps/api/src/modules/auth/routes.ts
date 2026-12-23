@@ -137,7 +137,10 @@ export function registerAuth(
       response: accountResponse.extend({ mustChangePassword: z.boolean() }),
     }),
     async (request) => {
-      const { user } = await auth.session(request, { allowTemporary: true });
+      const { user } = await auth.session(request, {
+        role: 'self',
+        allowTemporary: true,
+      });
       const account = publicUser(user);
       return {
         user: account,
@@ -150,8 +153,9 @@ export function registerAuth(
     '/auth/csrf',
     contract({ response: z.object({ csrfToken: z.string() }) }),
     async (request) => ({
-      csrfToken: (await auth.session(request, { allowTemporary: true }))
-        .csrfToken,
+      csrfToken: (
+        await auth.session(request, { role: 'self', allowTemporary: true })
+      ).csrfToken,
     }),
   );
   app.post(
@@ -162,6 +166,7 @@ export function registerAuth(
         await lockAccounts(db);
         const record = await auth.session(request, {
           mutation: true,
+          role: 'self',
           allowTemporary: true,
           db,
         });
@@ -196,6 +201,7 @@ export function registerAuth(
       const { oldPassword, newPassword } = passwordBody.parse(request.body);
       const record = await auth.session(request, {
         mutation: true,
+        role: 'self',
         allowTemporary: true,
       });
       if (!(await verifyPassword(oldPassword, record.user.passwordHash))) {
@@ -212,6 +218,7 @@ export function registerAuth(
         await lockAccounts(db);
         const current = await auth.session(request, {
           mutation: true,
+          role: 'self',
           allowTemporary: true,
           db,
         });

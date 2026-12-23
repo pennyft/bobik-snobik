@@ -1139,7 +1139,7 @@ it('Фасовка: контрольный цикл 500 → 400 → 150, две 
   };
   const sections = await previewReport();
   expect(sections[0].metrics).toContainEqual({
-    name: 'Сушка завершена',
+    name: 'Выгружено (исходный вес)',
     weight: '400.000',
   });
   expect(sections[1].metrics).toContainEqual({
@@ -1460,6 +1460,160 @@ it('V1.2: независимые загрузки и откат завершен
   await posted(await finish(second!));
   expect(await stock(productId)).toBe('2.002');
   expect(await stock(raw.batchId)).toBe('0.000');
+});
+it('Частичная выгрузка №3: остатки, повтор, отчёт, исправление и отмена', async () => {
+  await createPair();
+  const batchId = (
+    await posted(
+      await post('/receipts', producer, {
+        ...receipt('500'),
+        batchNumber: '3',
+      }),
+    )
+  ).balances[0]!.batchId;
+  const load = await loadOven(batchId, '300');
+  const ovenId = load.balances[1]!.batchId;
+  const list = async () =>
+    (
+      await route(
+        'GET',
+        '/oven-loads?materialId=' + materialId + '&search=3',
+        producer,
+      )
+    ).json();
+  expect((await route('GET', '/oven-loads/materials', sales)).statusCode).toBe(
+    403,
+  );
+  expect(await list()).toMatchObject({
+    total: 1,
+    weight: '300.000',
+    items: [{ id: ovenId, number: '3', loadedWeight: '300.000' }],
+  });
+  const issue = (inputWeight: string, weight: string, key = randomUUID()) =>
+    post(
+      '/drying',
+      producer,
+      { ovenId, productTypeId: productId, inputWeight, weight },
+      key,
+    );
+  const balances = async () =>
+    Promise.all([batchId, ovenId, productId].map(stock));
+  const reports = async () =>
+    (
+      await route(
+        'GET',
+        '/reports/combined?dateFrom=' +
+          day(-1) +
+          '&dateTo=' +
+          day(0) +
+          '&sections=oven,production&batchId=' +
+          batchId,
+        admin,
+      )
+    ).json().sections;
+  const key = randomUUID();
+  const first = await posted(await issue('100', '25', key));
+  expect(await posted(await issue('100.000', '25', key))).toEqual(first);
+  expect((await issue('101', '25', key)).statusCode).toBe(409);
+  expect((await issue('0', '1')).statusCode).toBe(400);
+  expect((await issue('1', '1.001')).statusCode).toBe(400);
+  expect((await issue('200.001', '1')).statusCode).toBe(409);
+  expect(
+    (
+      await post('/corrections', admin, {
+        originalOperationId: load.operationId,
+        reason: 'Проверка связи',
+      })
+    ).statusCode,
+  ).toBe(409);
+  expect(await balances()).toEqual(['200.000', '200.000', '25.000']);
+  expect(await list()).toMatchObject({
+    total: 1,
+    weight: '200.000',
+    items: [{ weight: '200.000' }],
+  });
+  expect((await reports())[0]).toMatchObject({
+    metrics: [{ weight: '200.000' }, { weight: '100.000' }],
+  });
+  await posted(await issue('150', '40'));
+  expect(await balances()).toEqual(['200.000', '50.000', '65.000']);
+  const last = await posted(await issue('50', '13'));
+  expect(await balances()).toEqual(['200.000', '0.000', '78.000']);
+  expect(await list()).toMatchObject({ total: 0, weight: '0.000' });
+  expect((await reports())[1].metrics).toMatchObject([
+    { weight: '300.000' },
+    { weight: '78.000' },
+    { weight: '222.000' },
+  ]);
+  expect(await db.stockMovement.count({ where: { batchId: ovenId } })).toBe(4);
+  const changed = await amend(
+    last.operationId,
+    'PRODUCTION',
+    production(ovenId, '49.999', '13'),
+  );
+  expect(await balances()).toEqual(['200.000', '0.001', '78.000']);
+  await amend(changed.replacementOperationId);
+  expect(await balances()).toEqual(['200.000', '50.000', '65.000']);
+  expect((await reports())[1].metrics).toMatchObject([
+    { weight: '250.000' },
+    { weight: '65.000' },
+    { weight: '185.000' },
+  ]);
+});
+it('Несколько партий в документе, две загрузки одного номера и конкурирующие выгрузки', async () => {
+  await createPair();
+  const a = await receive('300'),
+    b = await receive('200');
+  const items = [
+    { batchId: a.batchId, weight: '100' },
+    { batchId: b.batchId, weight: '80' },
+  ];
+  const multi = (items: { batchId: string; weight: string }[]) =>
+    post('/oven-loads', producer, { items });
+  expect((await multi([...items, items[0]!])).statusCode).toBe(400);
+  expect(
+    (await multi([...items.slice(0, 1), { batchId: b.batchId, weight: '201' }]))
+      .statusCode,
+  ).toBe(409);
+  expect(await stock(a.batchId)).toBe('300.000');
+  const first = await posted(await multi(items));
+  const changed = await amend(first.operationId, 'OVEN_LOAD', {
+    items: [items[0], { batchId: b.batchId, weight: '90' }],
+  });
+  const second = await loadOven(a.batchId, '100');
+  const list = (
+    await route('GET', '/oven-loads?materialId=' + materialId, producer)
+  ).json();
+  expect(list).toMatchObject({ total: 3, weight: '290.000' });
+  const loads = await db.ovenLoad.findMany({
+    where: { operationId: changed.replacementOperationId },
+  });
+  expect(loads).toHaveLength(2);
+  const { ovenId } = loads.find((row) => row.batchId === a.batchId)!;
+  const issue = () =>
+    post('/drying', producer, {
+      ovenId,
+      productTypeId: productId,
+      inputWeight: '60',
+      weight: '20',
+    });
+  expect(
+    (await Promise.all([issue(), issue()])).map((r) => r.statusCode).sort(),
+  ).toEqual([201, 409]);
+  expect(await stock(ovenId)).toBe('40.000');
+  expect(await stock(second.balances[1]!.batchId)).toBe('100.000');
+  expect(
+    await stock(loads.find((row) => row.batchId === b.batchId)!.ovenId),
+  ).toBe('90.000');
+  expect(
+    (
+      await post('/corrections', admin, {
+        originalOperationId: changed.replacementOperationId,
+        reason: 'Зависимая выгрузка',
+      })
+    ).json().error.code,
+  ).toBe('LOAD_CLOSED');
+  expect(await stock(productId)).toBe('20.000');
 });
 it('V1.2: 308, полное закрытие, повтор, роли, гонка, зависимости и сверка отчётов', async () => {
   await createPair();
@@ -1906,7 +2060,7 @@ it('Исправления V1.2: печь, выпуск после фасовк�
   });
   expect(await stock(raw.batchId)).toBe('10.000');
   const ovenId = (
-    await db.ovenLoad.findUniqueOrThrow({
+    await db.ovenLoad.findFirstOrThrow({
       where: { operationId: changed.replacementOperationId },
     })
   ).ovenId;
@@ -2607,6 +2761,241 @@ afterAll(async () => {
   await db.$disconnect();
 });
 
+it('руководитель имеет отдельную роль без доступа к операциям, справочникам и отчётам', async () => {
+  const manager = await actor('M', '1');
+  const second = await actor('M', '2');
+  for (const user of [manager, second]) {
+    expect((await route('GET', '/auth/me', user.session)).json().roles).toEqual(
+      ['M'],
+    );
+    expect(
+      (await route('GET', '/overview/stock?stage=raw', user.session))
+        .statusCode,
+    ).toBe(200);
+  }
+  for (const code of ['P', 'S', 'A']) {
+    expect(
+      (
+        await route('PATCH', '/users/' + manager.id, admin, {
+          roles: ['M', code],
+        })
+      ).statusCode,
+    ).toBe(400);
+  }
+  expect(
+    (
+      await route('POST', '/users', admin, {
+        login: 'invalid-m',
+        displayName: 'Проверка',
+        roles: ['M', 'A'],
+      })
+    ).statusCode,
+  ).toBe(400);
+  for (const path of [
+    '/users',
+    '/directories/material-types',
+    '/audit',
+    '/production',
+    '/receipts',
+    '/raw-stock',
+    '/batches',
+    '/oven-loads',
+    '/write-offs',
+    '/packing',
+    '/packed-stock',
+    '/skus',
+    '/shipments',
+    '/admin/operations',
+    '/reports/balances',
+    '/reports/balances/export?format=pdf',
+  ]) {
+    expect((await route('GET', path, manager.session)).statusCode, path).toBe(
+      403,
+    );
+  }
+  expect(
+    (await post('/receipts', manager.session, receipt('1'))).statusCode,
+  ).toBe(403);
+  expect(
+    (await route('GET', '/overview/stock?stage=raw', producer)).statusCode,
+  ).toBe(403);
+  expect((await route('GET', '/overview/shipments', sales)).statusCode).toBe(
+    403,
+  );
+  expect(
+    (await route('GET', '/overview/stock?stage=unknown', manager.session))
+      .statusCode,
+  ).toBe(400);
+  expect(
+    (await route('PATCH', '/users/' + manager.id, admin, { roles: ['P'] }))
+      .statusCode,
+  ).toBe(200);
+  expect(
+    (await route('GET', '/overview/stock?stage=raw', manager.session))
+      .statusCode,
+  ).toBe(401);
+});
+
+it('сводка руководителя объединяет партии, учитывает частичную сушку, фасовку и доставку', async () => {
+  await createPair();
+  const { session } = await actor('M', '3');
+  const { name } = await db.materialType.findUniqueOrThrow({
+    where: { id: materialId },
+  });
+  const overview = async (path: string) => {
+    const response = await route('GET', '/overview/' + path, session);
+    expect(response.statusCode, response.body).toBe(200);
+    return response.json().items;
+  };
+  const summary = (stage: string, zero = false) =>
+    overview(
+      'stock?stage=' + stage + '&search=' + name + '&includeZero=' + zero,
+    );
+  for (const stage of ['raw', 'oven', 'dried', 'packed']) {
+    expect(await summary(stage)).toEqual([]);
+    expect(await summary(stage, true)).toMatchObject([
+      { name, weight: stage === 'packed' ? '0.000' : '0' },
+    ]);
+  }
+  const postedTime = async (item: Posted) =>
+    (
+      await db.operation.findUniqueOrThrow({ where: { id: item.operationId } })
+    ).createdAt.toISOString();
+  const raw = await receive('10.001');
+  const receiptTime = await postedTime(await receive('1'));
+  const load = await loadOven(raw.batchId, '5');
+  const ovenTime = await postedTime(await loadOven(raw.batchId, '1'));
+  const dryTime = await postedTime(
+    await posted(
+      await post('/drying', producer, {
+        ovenId: load.balances[1]!.batchId,
+        productTypeId: productId,
+        inputWeight: '2',
+        weight: '0.777',
+      }),
+    ),
+  );
+  const packTime = await postedTime(await supplyGrams(productId, 200));
+  const body = ship({ batchId: productId, weight: '0.123' });
+  const customer = await db.customer.findUniqueOrThrow({
+    where: { id: customerId },
+  });
+  const sent = await posted(await post('/shipments', sales, body));
+  for (const [stage, weight, lastAddedAt] of [
+    ['raw', '5.001', receiptTime],
+    ['oven', '4.000', ovenTime],
+    ['dried', '0.577', dryTime],
+    ['packed', '0.077', packTime],
+  ] as const) {
+    const page = (
+      await route(
+        'GET',
+        '/overview/stock?stage=' + stage + '&search=' + name,
+        session,
+      )
+    ).json();
+    expect(page.totalWeight).toBe(weight);
+    const packs =
+      stage === 'packed' ? { article: name, packGrams: 1, packs: '77' } : {};
+    if (stage === 'packed') expect(page.totalPacks).toBe('77');
+    expect(page.items).toEqual([
+      {
+        name,
+        weight,
+        lastAddedAt,
+        ...packs,
+        ...(stage === 'oven' ? { oldestLoadAt: await postedTime(load) } : {}),
+      },
+    ]);
+  }
+  for (const stage of ['raw', 'oven', 'dried', 'packed']) {
+    const stockPage = async (size: number) =>
+      (
+        await route(
+          'GET',
+          '/overview/stock?includeZero=true&stage=' +
+            stage +
+            '&pageSize=' +
+            size,
+          session,
+        )
+      ).json();
+    const all = await stockPage(100);
+    const first = await stockPage(1);
+    expect(first.items).toHaveLength(1);
+    expect(first.totalWeight).toEqual(all.totalWeight);
+    if (stage === 'packed') expect(first.totalPacks).toEqual(all.totalPacks);
+  }
+  const orders = 'shipments?search=' + name;
+  expect(
+    await overview(
+      orders + '&buyer=' + tag + '&status=SHIPPED&dateFrom=' + day(0),
+    ),
+  ).toEqual([
+    {
+      number: sent.number,
+      customerSnapshot: customer.name,
+      createdAt: await postedTime(sent),
+      deliveredAt: null,
+      status: 'SHIPPED',
+      effectiveDate: day(0),
+      totalWeight: '0.123',
+      items: [
+        {
+          article: name,
+          skuName: name,
+          productSnapshot: name,
+          packGrams: 1,
+          packs: 123,
+          weight: '0.123',
+        },
+      ],
+    },
+  ]);
+  for (const filter of [
+    'buyer=unknown',
+    'status=DELIVERED',
+    'dateTo=' + day(-1),
+  ])
+    expect(await overview(orders + '&' + filter)).toEqual([]);
+  const delivery = '/shipments/' + sent.operationId + '/delivery';
+  const acknowledgement = { status: 'DELIVERED', revision: 0 };
+  const before = await db.stockMovement.count();
+  expect(
+    (await route('POST', delivery, session, acknowledgement)).statusCode,
+  ).toBe(403);
+  expect((await post('/shipments', session, body)).statusCode).toBe(403);
+  expect(
+    (await post('/oven-loads', session, { batchId: raw.batchId, weight: '1' }))
+      .statusCode,
+  ).toBe(403);
+  expect(
+    (
+      await post('/corrections', session, {
+        originalOperationId: sent.operationId,
+        reason: 'Проверка',
+      })
+    ).statusCode,
+  ).toBe(403);
+  expect(await db.stockMovement.count()).toBe(before);
+  expect(
+    (await route('POST', delivery, sales, acknowledgement)).statusCode,
+  ).toBe(200);
+  const filtered = (
+    await route('GET', '/overview/' + orders + '&status=SHIPPED', session)
+  ).json();
+  expect(filtered).toMatchObject({
+    total: 0,
+    counts: { SHIPPED: 0, DELIVERED: 1 },
+  });
+  expect(await overview(orders + '&status=DELIVERED')).toMatchObject([
+    {
+      number: sent.number,
+      status: 'DELIVERED',
+      deliveredAt: expect.any(String),
+    },
+  ]);
+});
 it('не проводит документ при смене аккаунта вкладки', async () => {
   const before = await db.operation.count();
   const response = await app.inject({

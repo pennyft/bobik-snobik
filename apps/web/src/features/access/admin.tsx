@@ -31,6 +31,7 @@ export function useList<T>(
   path: string,
   enabled = true,
   shared?: FirstPage<T>,
+  refreshMs?: number,
 ) {
   const [view, setView] = useState<{
     path: string;
@@ -47,31 +48,63 @@ export function useList<T>(
   const useFirst = Boolean(first);
   const [revision, setRevision] = useState(0);
   const [result, setResult] = useState<Page<T>>();
+  const [updatedAt, setUpdatedAt] = useState<number>();
   const [error, setError] = useState('');
   useEffect(() => {
     let ignore = false;
     setResult(undefined);
+    setUpdatedAt(undefined);
     setError('');
     if (!enabled || useFirst) return;
     const query = new URLSearchParams(queryString);
     query.set('page', String(page));
     query.set('search', search);
-    const load = () =>
-      void api<Page<T>>(`${endpoint}?${query}`)
-        .then((value) => {
-          if (!ignore) setResult(value);
-        })
-        .catch((reason) => {
-          if (!ignore) setError(message(reason));
-        });
+    let pending = false;
+    const load = async () => {
+      if (pending) return;
+      pending = true;
+      try {
+        const value = await api<Page<T>>(`${endpoint}?${query}`);
+        if (ignore) return;
+        setResult(value);
+        setError('');
+        if (refreshMs) setUpdatedAt(Date.now());
+      } catch (reason) {
+        if (!ignore) setError(message(reason));
+      } finally {
+        pending = false;
+      }
+    };
+    const refresh = () => {
+      if (!document.hidden && navigator.onLine) void load();
+    };
+    const interval = refreshMs ? setInterval(refresh, refreshMs) : undefined;
+    if (refreshMs) {
+      document.addEventListener('visibilitychange', refresh);
+      window.addEventListener('online', refresh);
+    }
     const timer = search ? setTimeout(load, 220) : undefined;
-    if (!search) load();
+    if (!search) void load();
     return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', refresh);
+      window.removeEventListener('online', refresh);
       clearTimeout(timer);
       ignore = true;
     };
-  }, [endpoint, queryString, path, page, search, revision, enabled, useFirst]);
+  }, [
+    endpoint,
+    queryString,
+    path,
+    page,
+    search,
+    revision,
+    enabled,
+    useFirst,
+    refreshMs,
+  ]);
   return {
+    updatedAt,
     result: first ? first.result : result,
     error: first ? first.error : error,
     page,

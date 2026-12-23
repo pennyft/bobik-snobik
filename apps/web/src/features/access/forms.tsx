@@ -14,6 +14,7 @@ export const labels: Record<Role, string> = {
   P: 'Производство',
   S: 'Отгрузки',
   A: 'Администратор',
+  M: 'Руководитель',
 };
 export const field = (data: FormData, name: string) =>
   String(data.get(name) ?? '');
@@ -115,6 +116,7 @@ export function ActionForm({
 }
 
 export function Roles({ selected = [] }: { selected?: Role[] }) {
+  const [roles, setRoles] = useState(selected);
   return (
     <fieldset className="role-picker">
       <legend>Роли</legend>
@@ -124,11 +126,25 @@ export function Roles({ selected = [] }: { selected?: Role[] }) {
             type="checkbox"
             name="roles"
             value={role}
-            defaultChecked={selected.includes(role)}
+            checked={roles.includes(role)}
+            onChange={(event) =>
+              setRoles(
+                event.target.checked
+                  ? role === 'M'
+                    ? ['M']
+                    : [...roles.filter((r) => r !== 'M'), role]
+                  : roles.filter((r) => r !== role),
+              )
+            }
           />
           {label}
         </label>
       ))}
+      {roles.includes('M') && (
+        <small>
+          Только просмотр. Другие роли для этой учётной записи недоступны.
+        </small>
+      )}
     </fieldset>
   );
 }

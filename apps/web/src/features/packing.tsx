@@ -1,5 +1,12 @@
 import { useContext, useState, useEffect } from 'react';
-import { ChevronDown, History, PackageMinus, Truck } from 'lucide-react';
+import {
+  ArrowRight,
+  ChevronDown,
+  History,
+  PackageMinus,
+  PackagePlus,
+  Truck,
+} from 'lucide-react';
 import { api } from '../lib/api';
 import { Link, useSearchParams } from 'react-router';
 import { kg } from '@bobik/shared/weight';
@@ -62,11 +69,13 @@ const title = (row: Stock) =>
     .join(' · ');
 
 export function PackedStock({
+  shippingFirst,
   admin,
   canPack,
   canWriteBulk,
 }: {
   admin: boolean;
+  shippingFirst: boolean;
   canPack: boolean;
   canWriteBulk: boolean;
 }) {
@@ -85,22 +94,42 @@ export function PackedStock({
   return (
     <>
       <SectionHeading
+        pinned
         title="Готовая продукция"
         action={
-          <div className="toolbar">
+          <>
             {canPack && (
               <Link
+                className={shippingFirst ? 'button secondary' : 'button'}
                 state={{ fromList: '/packed-stock' }}
                 to="/packing/new"
-                className="button"
               >
+                <PackagePlus size={18} aria-hidden="true" />
                 Фасовать
               </Link>
             )}
-            <Link to="/pack-write-offs/new" className="button secondary">
-              Списать брак в пачках
-            </Link>
-          </div>
+            {canWriteBulk && (
+              <Link
+                className={
+                  canPack && !shippingFirst ? 'button secondary' : 'button'
+                }
+                to="/shipments/new"
+                state={{ fromList: '/packed-stock' }}
+              >
+                <Truck size={18} aria-hidden="true" />
+                Отгрузить
+              </Link>
+            )}
+            {(!canPack || !canWriteBulk) && (
+              <Link
+                to="/pack-write-offs/new"
+                className="button secondary loss-link"
+                aria-label="Списать брак в пачках"
+              >
+                Списать брак
+              </Link>
+            )}
+          </>
         }
       />
       <div className="tabs">
@@ -150,42 +179,63 @@ export function PackedStock({
               {
                 label: 'Действия',
                 cell: (r) => (
-                  <details className="row-actions stock-actions">
-                    <summary>
-                      Действия <ChevronDown size={18} aria-hidden="true" />
-                    </summary>
-                    <div className="stock-links">
-                      {canWriteBulk && (
-                        <Link
-                          to={'/shipments/new?skuId=' + r.id}
-                          state={{ fromList: '/packed-stock' }}
-                        >
-                          <Truck size={17} aria-hidden="true" /> Отгрузить
-                        </Link>
-                      )}
-                      <Link to={'/pack-write-offs/new?skuId=' + r.id}>
-                        <PackageMinus size={17} aria-hidden="true" /> Списать
-                        брак
-                      </Link>
+                  <div className="stock-commands">
+                    {canWriteBulk && BigInt(r.packs) > 0n && (
                       <Link
-                        to={
-                          '?view=history&search=' +
-                          encodeURIComponent(r.article)
-                        }
+                        className="row-go"
+                        to={'/shipments/new?skuId=' + r.id}
+                        state={{ fromList: '/packed-stock' }}
                       >
-                        <History size={17} aria-hidden="true" /> История
+                        <Truck size={17} aria-hidden="true" /> Отгрузить
                       </Link>
-                    </div>
-                  </details>
+                    )}
+                    <details className="row-actions stock-actions">
+                      <summary>
+                        {canWriteBulk ? 'Ещё' : 'Действия'}{' '}
+                        <ChevronDown size={18} aria-hidden="true" />
+                      </summary>
+                      <div className="stock-links">
+                        <Link
+                          className="loss-link"
+                          to={'/pack-write-offs/new?skuId=' + r.id}
+                        >
+                          <PackageMinus size={17} aria-hidden="true" /> Списать
+                          брак
+                        </Link>
+                        <Link
+                          to={
+                            '?view=history&search=' +
+                            encodeURIComponent(r.article)
+                          }
+                        >
+                          <History size={17} aria-hidden="true" /> История
+                        </Link>
+                      </div>
+                    </details>
+                  </div>
                 ),
               },
             ]}
           />
           <ListPagination list={stock} />
-          <div className="toolbar">
-            <Link to="/product-batches">Остатки без упаковки</Link>
+          <div className="bulk-actions">
+            <Link className="button secondary" to="/product-batches">
+              Остатки без упаковки <ArrowRight size={17} aria-hidden="true" />
+            </Link>
+            {canPack && canWriteBulk && (
+              <Link className="button cancel-action" to="/pack-write-offs/new">
+                <PackageMinus size={17} aria-hidden="true" />
+                Списать брак в пачках
+              </Link>
+            )}
             {canWriteBulk && (
-              <Link to="/write-offs/new?defect=1">Списать брак в кг</Link>
+              <Link
+                className="button cancel-action"
+                to="/write-offs/new?defect=1"
+              >
+                <PackageMinus size={17} aria-hidden="true" />
+                Списать брак в кг
+              </Link>
             )}
           </div>
         </>

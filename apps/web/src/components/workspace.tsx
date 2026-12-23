@@ -124,7 +124,13 @@ function BackLink() {
   );
 }
 
-const priority: Role[] = ['A', 'P', 'S'];
+const overview: Destination[] = [
+  { ...raw, to: '/', label: 'Сырьё' },
+  production,
+  { to: '/warehouse', label: 'Склад', icon: Warehouse },
+  shipments,
+];
+const priority: Role[] = ['M', 'A', 'P', 'S'];
 export const defaultRole = (roles: Role[]) =>
   priority.find((role) => roles.includes(role)) ?? 'P';
 
@@ -169,6 +175,7 @@ export function AppShell({
       </div>
     );
 
+  const manager = role === 'M';
   const access = permissions(account.roles);
   const directory: Destination = {
     to: directoryPath ?? '/directories',
@@ -217,7 +224,7 @@ export function AppShell({
   const active = (item: Destination) =>
     pathname === item.to ||
     parents[pathname] === item.to ||
-    (item !== home && pathname.startsWith(item.to + '/'));
+    (item.to !== '/' && pathname.startsWith(item.to + '/'));
   const more = [home, ...stocks, ...documents, ...management].filter(
     (x) => !mobile.includes(x) && (role !== 'A' || !stocks.includes(x)),
   );
@@ -228,7 +235,7 @@ export function AppShell({
         <NavLink
           title={label}
           key={to}
-          end={item === home}
+          end={item.to === '/'}
           to={to}
           className={active(item) ? 'current' : undefined}
           onClick={() => menu.current?.close()}
@@ -262,13 +269,15 @@ export function AppShell({
         <Brand />
         {roleControl}
         <nav aria-label="Разделы приложения" className="desktop-nav">
-          <div className="nav-group">{links([home, ...work])}</div>
-          {role !== 'S' && (
+          <div className="nav-group">
+            {links(manager ? overview : [home, ...work])}
+          </div>
+          {!manager && role !== 'S' && (
             <div className="nav-group nav-group-secondary">
               {links(documents)}
             </div>
           )}
-          {management.length > 0 && (
+          {!manager && management.length > 0 && (
             <div className="nav-group nav-group-secondary">
               {links(management)}
             </div>
@@ -299,32 +308,34 @@ export function AppShell({
       <main id="main" className="app-main">
         {children}
       </main>
-      <dialog
-        className="sheet menu-sheet"
-        ref={menu}
-        aria-label={open === 'stock' ? 'Склад' : 'Ещё'}
-        onClose={() => setOpen(undefined)}
-        onClick={(e) => {
-          if (e.target === e.currentTarget) menu.current?.close();
-        }}
-      >
-        <div>
-          <div className="sheet-title">
-            <h2>{open === 'stock' ? 'Склад' : 'Ещё'}</h2>
-            <button
-              className="icon-button"
-              aria-label="Закрыть"
-              onClick={() => menu.current?.close()}
-            >
-              <X />
-            </button>
+      {!manager && (
+        <dialog
+          className="sheet menu-sheet"
+          ref={menu}
+          aria-label={open === 'stock' ? 'Склад' : 'Ещё'}
+          onClose={() => setOpen(undefined)}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) menu.current?.close();
+          }}
+        >
+          <div>
+            <div className="sheet-title">
+              <h2>{open === 'stock' ? 'Склад' : 'Ещё'}</h2>
+              <button
+                className="icon-button"
+                aria-label="Закрыть"
+                onClick={() => menu.current?.close()}
+              >
+                <X />
+              </button>
+            </div>
+            <nav className="mobile-more" aria-label="Дополнительные разделы">
+              {open !== 'stock' && roleControl}
+              {links(open === 'stock' ? stocks : more)}
+            </nav>
           </div>
-          <nav className="mobile-more" aria-label="Дополнительные разделы">
-            {open !== 'stock' && roleControl}
-            {links(open === 'stock' ? stocks : more)}
-          </nav>
-        </div>
-      </dialog>
+        </dialog>
+      )}
       <nav className="mobile-nav" aria-label="Разделы приложения">
         {role === 'A' ? (
           <>
@@ -341,17 +352,19 @@ export function AppShell({
             {links([corrections, reports], true)}
           </>
         ) : (
-          links(mobile, true)
+          links(manager ? overview : mobile, true)
         )}
-        <button
-          type="button"
-          className={more.some(active) ? 'current' : undefined}
-          aria-expanded={open === 'more'}
-          onClick={() => setOpen('more')}
-        >
-          <MoreHorizontal size={21} />
-          <span>Ещё</span>
-        </button>
+        {!manager && (
+          <button
+            type="button"
+            className={more.some(active) ? 'current' : undefined}
+            aria-expanded={open === 'more'}
+            onClick={() => setOpen('more')}
+          >
+            <MoreHorizontal size={21} />
+            <span>Ещё</span>
+          </button>
+        )}
       </nav>
     </div>
   );
@@ -361,18 +374,24 @@ export function SectionHeading({
   title,
   note,
   action,
+  pinned = false,
 }: {
+  pinned?: boolean;
   title: string;
   note?: string;
   action?: ReactNode;
 }) {
   return (
-    <div className="section-heading">
+    <div
+      className={
+        pinned && action ? 'section-heading work-heading' : 'section-heading'
+      }
+    >
       <div>
         <h1>{title}</h1>
         {note && <p>{note}</p>}
       </div>
-      {action}
+      {pinned && action ? <div className="work-actions">{action}</div> : action}
     </div>
   );
 }
@@ -390,7 +409,15 @@ export function DataTable<T>({
   label,
   onRowClick,
 }: {
-  layout?: 'batch' | 'packed' | 'oven' | 'document' | 'shipment' | 'recent';
+  layout?:
+    | 'stock'
+    | 'batch'
+    | 'packed'
+    | 'oven'
+    | 'document'
+    | 'shipment'
+    | 'recent'
+    | 'overview';
   rows: T[];
   columns: Column<T>[];
   identify: (row: T) => string;

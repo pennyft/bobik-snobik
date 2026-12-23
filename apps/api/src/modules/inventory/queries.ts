@@ -14,6 +14,7 @@ import {
   numbers,
 } from './document-queries.js';
 import { ApiError, forbidden, missing } from '../../lib/http.js';
+import type { pagination } from '../../lib/http.js';
 import type { z } from 'zod';
 import type {
   batchQuery,
@@ -25,7 +26,7 @@ import type {
 const date = (value: Date) => value.toISOString().slice(0, 10);
 const fixed = (value: Prisma.Decimal) => value.toFixed(3);
 export const canReadProduction = (roles: RoleCode[]) =>
-  roles.some((role) => role !== 'S');
+  roles.some((role) => role === 'P' || role === 'A');
 const allowedKind = (roles: RoleCode[], requested?: 'RAW' | 'PRODUCT') => {
   if (canReadProduction(roles)) return requested;
   if (!roles.includes('S') || requested === 'RAW') throw forbidden();
@@ -236,7 +237,7 @@ export async function batchHistory(
           ? [
               {
                 OR: [
-                  { ovenLoad: { source: { number: contains } } },
+                  { ovenLoads: { some: { source: { number: contains } } } },
                   { receipt: { batchSnapshot: contains } },
                   { production: { number: contains } },
                   { shipment: { number: contains } },
@@ -281,7 +282,9 @@ export async function batchHistory(
       operationId: row.operationId,
       isDefect: row.operation.writeOff?.isDefect,
       packing: !!row.operation.packDocument,
-      drying: !!(row.operation.ovenLoad || row.operation.production?.ovenId),
+      drying: !!(
+        row.operation.ovenLoads.length || row.operation.production?.ovenId
+      ),
       kind: row.operation.kind,
       delta: fixed(row.delta),
       effectiveDate: date(row.effectiveDate),
@@ -335,6 +338,33 @@ export async function listReceipts(db: PrismaClient, filter: Dates) {
   );
 }
 
+const openLoad = {
+  operation: { reversedBy: null },
+  oven: { balance: { quantity: { gt: 0 } } },
+} satisfies Prisma.OvenLoadWhereInput;
+export async function ovenMaterials(
+  db: PrismaClient,
+  filter: z.infer<typeof pagination>,
+) {
+  const where: Prisma.MaterialTypeWhereInput = {
+    name: { contains: filter.search, mode: 'insensitive' },
+    batches: { some: { loads: { some: openLoad } } },
+  };
+  const [items, total] = await db.$transaction(
+    [
+      db.materialType.findMany({
+        where,
+        select: { id: true, name: true },
+        orderBy: [{ name: filter.sort }, { id: filter.sort }],
+        ...windowed(filter),
+      }),
+      db.materialType.count({ where }),
+    ],
+    { isolationLevel: 'RepeatableRead' },
+  );
+  return result(items, total, filter);
+}
+
 export async function listOven(
   db: PrismaClient,
   filter: z.infer<typeof ovenQuery>,
@@ -343,10 +373,12 @@ export async function listOven(
   const where: Prisma.OvenLoadWhereInput = {
     ovenId: filter.ovenId,
     batchId: filter.batchId,
-    operation: { reversedBy: null },
-    production: { none: { operation: { reversedBy: null } } },
+    ...openLoad,
+    source: { materialTypeId: filter.materialId },
     OR: filter.search
-      ? [{ materialSnapshot: contains }, { source: { number: contains } }]
+      ? filter.materialId
+        ? [{ source: { number: contains } }]
+        : [{ materialSnapshot: contains }, { source: { number: contains } }]
       : undefined,
   };
   const [rows, summary] = await db.$transaction(
@@ -368,6 +400,7 @@ export async function listOven(
           source: {
             select: {
               number: true,
+              materialTypeId: true,
               materialType: {
                 select: {
                   productType: {
@@ -380,7 +413,11 @@ export async function listOven(
           oven: { select: { balance: true } },
         },
       }),
-      db.ovenLoad.aggregate({ where, _count: true, _sum: { weight: true } }),
+      db.stockBalance.aggregate({
+        where: { batch: { inOven: where } },
+        _count: true,
+        _sum: { quantity: true },
+      }),
     ],
     { isolationLevel: 'RepeatableRead' },
   );
@@ -395,7 +432,7 @@ export async function listOven(
       batchId,
       operationId,
     }) => {
-      if (!oven.balance?.quantity.eq(weight))
+      if (!oven.balance || oven.balance.quantity.gt(weight))
         throw new ApiError(
           503,
           'STOCK_INCONSISTENT',
@@ -408,7 +445,9 @@ export async function listOven(
         batchId,
         number: source.number,
         name: materialSnapshot,
-        weight: fixed(weight),
+        materialId: source.materialTypeId,
+        loadedWeight: fixed(weight),
+        weight: fixed(oven.balance.quantity),
         createdAt: operation.createdAt.toISOString(),
         actor: operation.actor.displayName,
         productId: product?.active ? product.id : null,
@@ -418,7 +457,7 @@ export async function listOven(
   );
   return {
     ...result(items, summary._count, filter),
-    weight: summary._sum.weight?.toFixed(3) ?? '0.000',
+    weight: summary._sum.quantity?.toFixed(3) ?? '0.000',
   };
 }
 
@@ -499,6 +538,10 @@ export async function listProduction(db: PrismaClient, filter: Dates) {
   return result(
     rows.map(({ operation, inputs, outputs, ...row }) => ({
       ...row,
+      dryingLoss:
+        row.ovenId && inputs[0] && outputs[0]
+          ? fixed(inputs[0].weight.minus(outputs[0].weight))
+          : undefined,
       effectiveDate: date(operation.effectiveDate),
       actor: operation.actor.displayName,
       reversedBy: operation.reversedBy?.number,

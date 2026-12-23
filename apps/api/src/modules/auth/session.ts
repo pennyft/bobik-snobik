@@ -78,7 +78,7 @@ export function createAuth(prisma: PrismaClient, config: AuthConfig) {
   async function session(
     request: FastifyRequest,
     options: {
-      role?: RoleCode;
+      role?: RoleCode | 'self';
       mutation?: boolean;
       allowTemporary?: boolean;
       db?: Db;
@@ -125,8 +125,16 @@ export function createAuth(prisma: PrismaClient, config: AuthConfig) {
         'Смените временный пароль',
       );
     }
-    if (options.role && !rolesOf(record.user).includes(options.role))
-      throw forbidden();
+    const roles = rolesOf(record.user);
+    // Only account self-service and explicitly scoped reads are open to managers.
+    if (options.role !== 'self') {
+      if (
+        roles.includes('M') &&
+        (roles.length !== 1 || options.role !== 'M' || options.mutation)
+      )
+        throw forbidden();
+      if (options.role && !roles.includes(options.role)) throw forbidden();
+    }
     const touched = await db.session.updateMany({
       where: {
         id: record.id,

@@ -153,34 +153,66 @@ export async function preparePacking(
 export async function packedStock(
   db: PrismaClient,
   q: Page & { skuId?: string; skuIds?: string },
+  includeZero?: boolean,
 ) {
   const needle = searchFilter(q.search);
   const where: Prisma.SkuWhereInput = {
     id: q.skuIds ? { in: q.skuIds.split(',') } : q.skuId,
-    stock: { balance: { packs: { gt: 0n } } },
+    AND: includeZero
+      ? {
+          OR: [{ active: true }, { stock: { balance: { packs: { gt: 0n } } } }],
+        }
+      : { stock: { balance: { packs: { gt: 0n } } } },
     OR: needle
       ? [{ article: needle }, { name: needle }, { brand: needle }]
       : undefined,
   };
-  const [rows, total] = await db.$transaction(
-    [
-      db.sku.findMany({
+  const overview = includeZero !== undefined;
+  const { rows, total, sums } = await db.$transaction(
+    async (tx) => {
+      const rows = await tx.sku.findMany({
         where,
-        include: { productType: true, stock: { include: { balance: true } } },
+        include: {
+          productType: true,
+          stock: {
+            include: {
+              balance: true,
+              movements: overview && {
+                where: {
+                  delta: { gt: 0 },
+                  operation: { kind: 'PACKING', reversedBy: null },
+                },
+                orderBy: { createdAt: 'desc' },
+                select: { createdAt: true },
+                take: 1,
+              },
+            },
+          },
+        },
         orderBy: { article: q.sort },
         ...windowed(q),
-      }),
-      db.sku.count({ where }),
-    ],
+      });
+      const total = await tx.sku.count({ where });
+      const sums = overview
+        ? await tx.stockBalance.aggregate({
+            where: { batch: { sku: where } },
+            _sum: { quantity: true, packs: true },
+          })
+        : undefined;
+      return { rows, total, sums };
+    },
     { isolationLevel: 'RepeatableRead' },
   );
-  return result(
+  const page = result(
     rows.map((s) => {
       const stock = s.stock?.balance;
       if (
-        !stock?.packs ||
-        stock.packs * BigInt(s.packGrams) !==
-          weightInGrams(stock.quantity.toFixed(3))
+        !stock
+          ? !includeZero || !!s.stock
+          : stock.packs === null ||
+            (!includeZero && stock.packs === 0n) ||
+            stock.packs * BigInt(s.packGrams) !==
+              weightInGrams(stock.quantity.toFixed(3))
       )
         throw new ApiError(
           503,
@@ -195,14 +227,27 @@ export async function packedStock(
         active: s.active,
         product: s.productType.name,
         packGrams: s.packGrams,
-        packs: stock.packs.toString(),
-        weight: stock.quantity.toFixed(3),
+        packs: stock?.packs?.toString() ?? '0',
+        weight: stock?.quantity.toFixed(3) ?? '0.000',
         version: stockVersion(s),
+        ...(overview
+          ? {
+              lastAddedAt:
+                s.stock?.movements?.[0]?.createdAt.toISOString() ?? null,
+            }
+          : {}),
       };
     }),
     total,
     q,
   );
+  return sums
+    ? {
+        ...page,
+        totalWeight: sums._sum.quantity?.toFixed(3) ?? '0.000',
+        totalPacks: sums._sum.packs?.toString() ?? '0',
+      }
+    : page;
 }
 
 export async function packingHistory(

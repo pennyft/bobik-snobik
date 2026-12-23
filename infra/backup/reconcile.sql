@@ -71,10 +71,14 @@ WITH moves AS (
  UNION ALL
  SELECT 'drying',l.operation_id FROM oven_loads l
  LEFT JOIN corrections cancelled ON cancelled.original_operation_id=l.operation_id
- LEFT JOIN production_runs p ON p.oven_id=l.oven_id AND NOT EXISTS (SELECT FROM corrections c WHERE c.original_operation_id=p.operation_id)
+ LEFT JOIN LATERAL (
+   SELECT sum(i.weight) AS used,bool_or(i.batch_id IS DISTINCT FROM l.batch_id) AS invalid
+   FROM production_runs p LEFT JOIN production_inputs i ON i.run_id=p.operation_id
+   WHERE p.oven_id=l.oven_id AND NOT EXISTS (SELECT FROM corrections c WHERE c.original_operation_id=p.operation_id)
+ ) released ON true
  LEFT JOIN stock_balances s ON s.batch_id=l.oven_id
- WHERE s.quantity IS DISTINCT FROM CASE WHEN p.operation_id IS NULL AND cancelled.operation_id IS NULL THEN l.weight ELSE 0 END OR (cancelled.operation_id IS NOT NULL AND p.operation_id IS NOT NULL)
- OR (p.operation_id IS NOT NULL AND NOT EXISTS (SELECT FROM production_inputs i WHERE i.run_id=p.operation_id AND i.batch_id=l.batch_id AND i.weight=l.weight))
+ WHERE released.invalid OR s.quantity IS DISTINCT FROM
+   (CASE WHEN cancelled.operation_id IS NULL THEN l.weight ELSE 0 END - coalesce(released.used,0))
  UNION ALL
  SELECT 'shipment model',h.operation_id FROM shipments h JOIN shipment_items i ON i.shipment_id=h.operation_id JOIN batches b ON b.id=i.batch_id
  WHERE (h.stock_model='PACKED' AND (b.kind<>'PACKED' OR b.sku_id IS DISTINCT FROM i.sku_id OR i.packs IS NULL))

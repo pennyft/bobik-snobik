@@ -29,7 +29,7 @@ export const accountSchema = z.object({
   displayName: z.string(),
   active: z.boolean(),
   mustChangePassword: z.boolean(),
-  roles: z.array(z.enum(['A', 'P', 'S'])),
+  roles: z.array(z.enum(['A', 'P', 'S', 'M'])),
 });
 export const accountResponse = z.object({
   user: accountSchema,

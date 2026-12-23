@@ -1,5 +1,6 @@
 import { useContext, useEffect, useState } from 'react';
-import { Link, useSearchParams } from 'react-router';
+import { Link, useNavigate, useSearchParams } from 'react-router';
+import { ArrowRight, ArrowUpRight, Flame, PackageOpen } from 'lucide-react';
 import { mass } from './shipment';
 import {
   kg,
@@ -20,7 +21,6 @@ import { DataTable, SectionHeading } from '../components/workspace';
 import { ListControls, ListPagination, useList } from './access/admin';
 import { field, message, RequiredField } from './access/forms';
 import {
-  BatchNumber,
   DraftText,
   Picker,
   directoryTitle,
@@ -37,13 +37,18 @@ type Load = {
   number: string;
   name: string;
   weight: string;
+  loadedWeight: string;
   actor: string;
   createdAt: string;
   productId: string | null;
   productName: string | null;
 };
 const timestamp = (row: Load) =>
-  new Date(row.createdAt).toLocaleString('ru-RU', { timeZone: 'Europe/Minsk' });
+  new Date(row.createdAt).toLocaleString('ru-RU', {
+    timeZone: 'Europe/Minsk',
+    dateStyle: 'short',
+    timeStyle: 'medium',
+  });
 const finishPath = (id: string) =>
   '/production/finish?ovenId=' + encodeURIComponent(id);
 
@@ -60,12 +65,24 @@ export function Oven({ canPost, admin }: { canPost: boolean; admin: boolean }) {
   return (
     <>
       <SectionHeading
+        pinned
         title="В печи"
         action={
           canPost && (
-            <Link className="button" to="/production/new">
-              Отправить в печь
-            </Link>
+            <>
+              <Link className="button" to="/production/new">
+                <Flame size={18} aria-hidden="true" />
+                Загрузить
+              </Link>
+              <Link
+                className="button secondary"
+                to="/production/finish"
+                aria-label="Выгрузить из печи"
+              >
+                <PackageOpen size={18} aria-hidden="true" />
+                Выгрузить
+              </Link>
+            </>
           )
         }
       />
@@ -97,6 +114,7 @@ function ActiveLoads({
   admin: boolean;
   batch: string | null;
 }) {
+  const navigate = useNavigate();
   const list = useList<Load>(
     '/oven-loads?sort=desc' +
       (batch ? '&batchId=' + encodeURIComponent(batch) : ''),
@@ -106,14 +124,20 @@ function ActiveLoads({
     <>
       {batch && <Link to="/production">Все загрузки</Link>}
       {current && (
-        <p role="status">
-          {list.search || batch ? 'По фильтру' : 'Всего в печи'}:{' '}
-          <strong>{kg(current.weight)}</strong> · Загрузок: {current.total}
-        </p>
+        <div role="status" className="oven-summary">
+          <span>
+            {list.search || batch ? 'По фильтру' : 'Всего в печи'}:{' '}
+            <strong>{kg(current.weight)}</strong>
+          </span>
+          <span>Загрузок: {current.total}</span>
+        </div>
       )}
-      <ListControls list={list} />
+      <ListControls list={list} placeholder="Сырьё или номер партии" />
       <DataTable
         layout="oven"
+        onRowClick={
+          canPost ? (row) => void navigate(finishPath(row.id)) : undefined
+        }
         label="Загрузки в печи"
         rows={current?.items ?? []}
         identify={(row) => row.id}
@@ -121,20 +145,44 @@ function ActiveLoads({
           {
             label: 'Сырьё',
             cell: (row) => (
-              <Link to={'/raw-batches/' + row.batchId}>
-                {row.name} · {row.number}
-              </Link>
+              <>
+                <strong>{row.name}</strong>
+                <Link
+                  className="oven-batch"
+                  aria-label={'О партии ' + row.number}
+                  to={'/raw-batches/' + row.batchId}
+                >
+                  № {row.number} <ArrowUpRight size={14} aria-hidden="true" />
+                </Link>
+              </>
             ),
           },
-          { label: 'Вес', cell: (row) => <strong>{kg(row.weight)}</strong> },
-          { label: 'Загружено', cell: timestamp },
-          { label: 'Сотрудник', cell: (row) => row.actor },
+          {
+            label: 'В печи',
+            cell: (row) => (
+              <>
+                <strong>{kg(row.weight)}</strong>
+                {row.weight !== row.loadedWeight && (
+                  <small className="cell-note">из {kg(row.loadedWeight)}</small>
+                )}
+              </>
+            ),
+          },
+          {
+            label: 'Загрузка',
+            cell: (row) => (
+              <>
+                <time dateTime={row.createdAt}>{timestamp(row)}</time>
+                <span className="cell-note">{row.actor}</span>
+              </>
+            ),
+          },
           {
             label: 'Сушка',
             cell: (row) =>
               canPost ? (
-                <Link className="button secondary" to={finishPath(row.id)}>
-                  Завершить сушку
+                <Link className="row-go" to={finishPath(row.id)}>
+                  Выгрузить <ArrowRight size={16} aria-hidden="true" />
                 </Link>
               ) : (
                 (row.productName ?? 'В печи')
@@ -180,6 +228,51 @@ function productWords(name: string) {
   );
 }
 
+function ChooseLoad() {
+  const [material, setMaterial] = useState('');
+  const navigate = useNavigate();
+  return (
+    <>
+      <SectionHeading title="Выгрузить из печи" />
+      <section className="panel form-fields">
+        <Picker<{ id: string; name: string }>
+          label="Вид сырья"
+          name="ovenMaterial"
+          path="/oven-loads/materials"
+          title={(row) => row.name}
+          onPick={setMaterial}
+        />
+        {material && (
+          <Picker<Load>
+            key={material}
+            name="loadId"
+            label="Партия в печи"
+            path={
+              '/oven-loads?materialId=' +
+              encodeURIComponent(material) +
+              '&sort=asc'
+            }
+            title={(row) =>
+              '№ ' +
+              row.number +
+              ' · ' +
+              kg(row.weight) +
+              ' · ' +
+              timestamp(row)
+            }
+            onPick={(id) => {
+              if (id) void navigate(finishPath(id));
+            }}
+          />
+        )}
+        <Link to="/production" className="button cancel-action">
+          Отмена
+        </Link>
+      </section>
+    </>
+  );
+}
+
 export function FinishDrying() {
   const [params] = useSearchParams();
   const selected = params.get('ovenId');
@@ -188,6 +281,7 @@ export function FinishDrying() {
   const [load, setLoad] = useState<Load>();
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
+  const [choose, setChoose] = useState(false);
   useEffect(() => {
     let active = true;
     async function open() {
@@ -195,9 +289,17 @@ export function FinishDrying() {
       const draft = await readDraft(userId, 'drying');
       if (!active) return;
       setSavedDraft(draft);
+      setError('');
       const saved = new URLSearchParams(draft?.fields).get('ovenId');
       const id = selected || saved;
-      if (!id) throw Error('Выберите загрузку в списке «В печи».');
+      if (!id) {
+        if (!online)
+          throw Error('Для выбора новой загрузки подключитесь к серверу.');
+        setLoad(undefined);
+        setChoose(true);
+        return;
+      }
+      setChoose(false);
       if (saved && saved !== id)
         throw Error(
           'Сохранён черновик другой загрузки. Сначала проверьте его.',
@@ -226,7 +328,12 @@ export function FinishDrying() {
       active = false;
     };
   }, [selected, userId, online, retry]);
-  if (!load || (error && !savedDraft?.pending))
+  if (choose && !selected && !error && !load) return <ChooseLoad />;
+  if (
+    !load ||
+    (selected && selected !== load.id) ||
+    (error && !savedDraft?.pending)
+  )
     return error ? (
       <section className="panel">
         <p role="alert">{error}</p>
@@ -241,7 +348,7 @@ export function FinishDrying() {
               onClick={async () => {
                 if (
                   !window.confirm(
-                    'Удалить только черновик завершения сушки с этого устройства?',
+                    'Удалить только черновик выгрузки с этого устройства?',
                   )
                 )
                   return;
@@ -285,12 +392,15 @@ export function FinishDrying() {
             ]
           : undefined
       }
-      title="Завершить сушку"
-      confirmLabel="Завершить сушку"
+      title="Выгрузить из печи"
+      confirmLabel="Подтвердить выгрузку"
       prepare={async (values) => {
         const output = weight(values, 'output');
-        const batchNumber = field(values, 'batchNumber').trim();
-        if (!batchNumber) throw Error('Введите номер партии');
+        const partial = field(values, 'unload') === 'partial';
+        const inputWeight = partial
+          ? weight(values, 'inputWeight')
+          : load.weight;
+        const batchNumber = field(values, 'batchNumber').trim() || undefined;
         const productTypeId = field(values, 'product');
         const productName = field(values, 'productLabel');
         if (!productTypeId || !productName)
@@ -315,12 +425,26 @@ export function FinishDrying() {
               'Вид продукции изменился или перенесён в архив. Выберите его заново.',
             );
         }
-        const validation = productionWeightError(current.weight, output);
+        if (
+          !partial &&
+          weightInGrams(current.weight) !== weightInGrams(load.weight)
+        )
+          throw Error(
+            'Остаток в печи изменился. Откройте загрузку заново и проверьте вес.',
+          );
+        if (weightInGrams(inputWeight) > weightInGrams(current.weight))
+          throw Error(
+            'В печи доступно ' +
+              kg(current.weight) +
+              '. Уменьшите вес сырья до сушки.',
+          );
+        const validation = productionWeightError(inputWeight, output);
         if (validation) throw Error(validation);
         return {
           body: {
             ovenId: current.id,
             productTypeId,
+            inputWeight,
             weight: output,
             batchNumber,
           },
@@ -330,29 +454,31 @@ export function FinishDrying() {
             current.number +
             ' · ' +
             timestamp(current) +
-            '\nИз печи: ' +
-            kg(current.weight) +
+            '\nДо сушки: ' +
+            kg(inputWeight) +
             '\nВысушено: ' +
             productName +
             ' · ' +
             kg(output) +
-            ' · партия ' +
-            batchNumber,
+            '\nУсушка: ' +
+            mass(weightInGrams(inputWeight) - weightInGrams(output)) +
+            '\nОстанется в печи: ' +
+            mass(weightInGrams(current.weight) - weightInGrams(inputWeight)),
         };
       }}
     >
       <input type="hidden" name="ovenId" value={load.id} />
       <input type="hidden" name="load" value={JSON.stringify(load)} />
-      <p>
-        <strong>
-          {load.name} · партия {load.number}
-        </strong>
-        <br />
-        {timestamp(load)} · {load.actor}
-      </p>
-      <p>
-        Загружено: <strong>{kg(load.weight)}</strong>
-      </p>
+      <div className="oven-source">
+        <strong>{load.name}</strong>
+        <span>Партия № {load.number}</span>
+        <small>
+          {timestamp(load)} · {load.actor}
+        </small>
+        <div>
+          В печи <strong>{kg(load.weight)}</strong>
+        </div>
+      </div>
       <Picker<Entry>
         path={productsPath}
         label="Сушёная продукция"
@@ -362,34 +488,119 @@ export function FinishDrying() {
         suggest={(name) => productWords(name).some((word) => words.has(word))}
       />
       <Yield loaded={load.weight} />
-      <BatchNumber manual />
+      <SavedNumber />
     </PostingForm>
   );
 }
+// Older unsubmitted drafts may already have a manually assigned release number.
+function SavedNumber() {
+  const number = new URLSearchParams(useContext(DraftInput)).get('batchNumber');
+  return number ? (
+    <p>
+      Номер выпуска: {number}
+      <input type="hidden" name="batchNumber" value={number} />
+    </p>
+  ) : null;
+}
 function Yield({ loaded }: { loaded: string }) {
-  const draft = useContext(DraftInput);
-  const [value, setValue] = useState(
-    () => new URLSearchParams(draft).get('output') ?? '',
+  const saved = new URLSearchParams(useContext(DraftInput));
+  // Before the mode selector, a draft stored only the weight to unload.
+  const previous = saved.get('inputWeight') ?? '';
+  const [partial, setPartial] = useState(() => {
+    if (saved.has('unload')) return saved.get('unload') === 'partial';
+    const old = weightSchema.safeParse(normalizeWeightInput(previous));
+    return (
+      previous !== '' &&
+      (!old.success || weightInGrams(old.data) !== weightInGrams(loaded))
+    );
+  });
+  const [input, setInput] = useState(() => (partial ? previous : ''));
+  const consumed = weightSchema.safeParse(
+    partial ? normalizeWeightInput(input) : loaded,
   );
+  const [value, setValue] = useState(() => saved.get('output') ?? '');
   const parsed = weightSchema.safeParse(normalizeWeightInput(value.trim()));
-  const error = parsed.success
-    ? productionWeightError(loaded, parsed.data)
-    : undefined;
+  const error =
+    consumed.success && weightInGrams(consumed.data) > weightInGrams(loaded)
+      ? 'Вес сырья до сушки превышает остаток в печи.'
+      : parsed.success && consumed.success
+        ? productionWeightError(consumed.data, parsed.data)
+        : undefined;
   return (
     <>
-      <RequiredField label="Вес выпуска, кг">
+      <div
+        className="unload-mode"
+        role="radiogroup"
+        aria-label="Объём выгрузки"
+      >
+        <label>
+          <input
+            type="radio"
+            name="unload"
+            value="all"
+            checked={!partial}
+            onChange={() => setPartial(false)}
+          />
+          Весь остаток
+        </label>
+        <label>
+          <input
+            type="radio"
+            name="unload"
+            value="partial"
+            checked={partial}
+            onChange={() => setPartial(true)}
+          />
+          Часть
+        </label>
+      </div>
+      {partial && (
+        <div className="oven-weight">
+          <RequiredField label="Вес этой части до сушки, кг">
+            <DraftText
+              name="inputWeight"
+              value={input}
+              onValue={setInput}
+              describedBy="oven-weight-hint"
+            />
+          </RequiredField>
+          <small id="oven-weight-hint">
+            Укажите, сколько сырья пошло на эту часть продукции.
+          </small>
+        </div>
+      )}
+      <RequiredField label="Вес продукции после сушки, кг">
         <DraftText name="output" onValue={setValue} />
       </RequiredField>
-      {parsed.success &&
-        (error ? (
-          <small className="error" role="status">
-            {error}
-          </small>
-        ) : (
-          <small role="status">
-            Усушка · {mass(weightInGrams(loaded) - weightInGrams(parsed.data))}
-          </small>
-        ))}
+      {error ? (
+        <small className="error" role="status">
+          {error}
+        </small>
+      ) : (
+        consumed.success &&
+        (partial || parsed.success) && (
+          <div role="status" className="oven-totals">
+            {partial && (
+              <span>
+                Останется в печи{' '}
+                <strong>
+                  {mass(weightInGrams(loaded) - weightInGrams(consumed.data))}
+                </strong>
+              </span>
+            )}
+            {parsed.success && (
+              <span>
+                Усушка{' '}
+                <strong>
+                  {mass(
+                    weightInGrams(consumed.data) - weightInGrams(parsed.data),
+                  )}
+                </strong>
+              </span>
+            )}
+          </div>
+        )
+      )}
     </>
   );
 }

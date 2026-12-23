@@ -21,10 +21,14 @@ import {
 
 const displayName = z.string().trim().min(1).max(120);
 const roles = z
-  .array(z.enum(['P', 'S', 'A']))
+  .array(accountSchema.shape.roles.element)
   .min(1)
   .max(3)
-  .refine((value) => new Set(value).size === value.length);
+  .refine((value) => new Set(value).size === value.length)
+  .refine(
+    (value) => !value.includes('M') || value.length === 1,
+    'Руководителю нужна отдельная учётная запись без других ролей.',
+  );
 const createUserBody = z.strictObject({
   login: loginName,
   displayName,

@@ -10,6 +10,7 @@ import {
   idParams,
   missing,
 } from '../../lib/http.js';
+import { registerOverview } from './overview.js';
 import { packedStock, packingHistory } from './packing.js';
 import { skuVersion } from './expenses.js';
 import { audit, rolesOf, type Auth } from '../auth/session.js';
@@ -42,6 +43,7 @@ import {
   listBatches,
   listProduction,
   listOven,
+  ovenMaterials,
   listReceipts,
 } from './queries.js';
 import {
@@ -69,6 +71,7 @@ export function registerInventory(
   db: PrismaClient,
   auth: Auth,
 ) {
+  registerOverview(app, db, auth);
   const roles = async (request: FastifyRequest) =>
     rolesOf((await auth.session(request)).user);
   const requireRead = async (request: FastifyRequest) => {
@@ -392,6 +395,14 @@ export function registerInventory(
           body: productionBody.parse(request.body),
         }),
       ),
+  );
+  app.get(
+    '/oven-loads/materials',
+    contract({ query: pagination }),
+    async (request) => {
+      await requireRead(request);
+      return ovenMaterials(db, pagination.parse(request.query));
+    },
   );
   app.get('/oven-loads', contract({ query: ovenQuery }), async (request) => {
     await requireRead(request);

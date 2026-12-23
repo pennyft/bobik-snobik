@@ -10,12 +10,26 @@ export const receiptBody = z.strictObject({
   weight: weightSchema,
   effectiveDate: z.iso.date().optional(),
 });
-export const ovenBody = z.strictObject({
+const ovenLine = z.strictObject({
   batchId: z.uuid(),
   weight: weightSchema,
 });
+const ovenItems = z
+  .array(ovenLine)
+  .min(1)
+  .max(100)
+  .refine(
+    (rows) =>
+      new Set(rows.map((r) => r.batchId.toLowerCase())).size === rows.length,
+    'Одну партию укажите в документе один раз',
+  );
+export const ovenBody = z.union([
+  ovenLine,
+  z.strictObject({ items: ovenItems }),
+]);
 export const dryingBody = z.strictObject({
   ovenId: z.uuid(),
+  inputWeight: weightSchema.optional(),
   productTypeId: z.uuid(),
   weight: weightSchema,
   batchNumber,
@@ -127,7 +141,13 @@ const replacementBody = z.discriminatedUnion('kind', [
   ...documentBody.options,
   z.strictObject({
     kind: z.literal('OVEN_LOAD'),
-    payload: ovenBody.extend({ effectiveDate: z.iso.date().optional() }),
+    payload: z.union([
+      ovenLine.extend({ effectiveDate: z.iso.date().optional() }),
+      z.strictObject({
+        items: ovenItems,
+        effectiveDate: z.iso.date().optional(),
+      }),
+    ]),
   }),
   z.strictObject({
     kind: z.literal('PACKING'),
@@ -164,6 +184,7 @@ export const datesQuery = pagination
   );
 export const ovenQuery = pagination.extend({
   ovenId: z.uuid().optional(),
+  materialId: z.uuid().optional(),
   batchId: z.uuid().optional(),
 });
 export const operationsQuery = datesQuery.safeExtend({

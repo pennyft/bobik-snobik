@@ -82,11 +82,13 @@ const snapshot = { isolationLevel: 'RepeatableRead' } as const;
 
 export async function listShipments(
   db: PrismaClient,
-  filter: z.infer<typeof shipmentsQuery>,
+  filter: z.infer<typeof shipmentsQuery> & { buyer?: string },
+  withCounts = false,
 ) {
   const needle = searchFilter(filter.search);
   const where: Prisma.ShipmentWhereInput = {
     customerId: filter.customerId,
+    customerSnapshot: searchFilter(filter.buyer),
     status: filter.status,
     operation: { effectiveDate: range(filter), reversedBy: null },
     items: filter.batchId
@@ -107,7 +109,7 @@ export async function listShipments(
         ]
       : undefined,
   };
-  const [rows, total, events] = await db.$transaction(async (tx) => {
+  const [rows, total, events, counts] = await db.$transaction(async (tx) => {
     const rows = await tx.shipment.findMany({
       where,
       ...scope(filter),
@@ -128,29 +130,54 @@ export async function listShipments(
       },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
-    return [rows, await tx.shipment.count({ where }), events] as const;
+    if (!withCounts)
+      return [
+        rows,
+        await tx.shipment.count({ where }),
+        events,
+        undefined,
+      ] as const;
+    const groups = await tx.shipment.groupBy({
+      by: ['status'],
+      where: { ...where, status: undefined },
+      _count: true,
+    });
+    const counts = { SHIPPED: 0, DELIVERED: 0 };
+    for (const group of groups) counts[group.status] = group._count;
+    return [
+      rows,
+      filter.status ? counts[filter.status] : counts.SHIPPED + counts.DELIVERED,
+      events,
+      counts,
+    ] as const;
   }, snapshot);
-  return result(
-    rows.map(({ operation: op, items, ...row }) => ({
-      ...row,
-      ...stamp(op),
-      totalWeight: items
-        .reduce((sum, x) => sum.add(x.weight), new Prisma.Decimal(0))
-        .toFixed(3),
-      delivery: events
-        .filter((e) => e.entityId === row.operationId)
-        .map((e) => ({
-          id: e.id,
-          at: e.createdAt,
-          actor: e.actor?.displayName,
-          action: e.action,
-          reason: (e.safeDetails as { reason?: string })?.reason,
+  return {
+    ...(counts ? { counts } : {}),
+    ...result(
+      rows.map(({ operation: op, items, ...row }) => ({
+        ...row,
+        ...stamp(op),
+        totalWeight: items
+          .reduce((sum, x) => sum.add(x.weight), new Prisma.Decimal(0))
+          .toFixed(3),
+        delivery: events
+          .filter((e) => e.entityId === row.operationId)
+          .map((e) => ({
+            id: e.id,
+            at: e.createdAt,
+            actor: e.actor?.displayName,
+            action: e.action,
+            reason: (e.safeDetails as { reason?: string })?.reason,
+          })),
+        items: items.map((item) => ({
+          ...item,
+          weight: item.weight.toFixed(3),
         })),
-      items: items.map((item) => ({ ...item, weight: item.weight.toFixed(3) })),
-    })),
-    total,
-    filter,
-  );
+      })),
+      total,
+      filter,
+    ),
+  };
 }
 
 export async function listWriteOffs(
@@ -199,7 +226,10 @@ export async function listWriteOffs(
 const numbers = {
   packDocument: { select: { number: true, reason: true } },
   receipt: { select: { batchSnapshot: true } },
-  ovenLoad: { select: { source: { select: { number: true } } } },
+  ovenLoads: {
+    orderBy: { batchId: 'asc' },
+    select: { source: { select: { number: true } } },
+  },
   production: { select: { number: true, ovenId: true } },
   shipment: { select: { number: true } },
   writeOff: { select: { number: true, reason: true, isDefect: true } },
@@ -218,7 +248,7 @@ export function documentNumber(
 ) {
   return (
     op.packDocument?.number ??
-    op.ovenLoad?.source.number ??
+    (op.ovenLoads.map((l) => l.source.number).join(', ') || undefined) ??
     op.receipt?.batchSnapshot ??
     op.production?.number ??
     op.shipment?.number ??
@@ -244,8 +274,8 @@ export async function listOperations(
       : { some: {} },
     OR: needle
       ? [
-          { ovenLoad: { source: { number: needle } } },
-          { ovenLoad: { materialSnapshot: needle } },
+          { ovenLoads: { some: { source: { number: needle } } } },
+          { ovenLoads: { some: { materialSnapshot: needle } } },
           { receipt: { batchSnapshot: needle } },
           { receipt: { supplierSnapshot: needle } },
           { receipt: { materialSnapshot: needle } },
@@ -256,6 +286,7 @@ export async function listOperations(
           { production: { outputs: { some: { productSnapshot: needle } } } },
           { writeOff: { batchSnapshot: needle } },
           { production: { number: needle } },
+          { production: { inputs: { some: { batchSnapshot: needle } } } },
           { shipment: { number: needle } },
           { packDocument: { number: needle } },
           { writeOff: { number: needle } },
@@ -286,7 +317,7 @@ export async function listOperations(
       kind: row.kind,
       isDefect: row.writeOff?.isDefect,
       packing: !!row.packDocument,
-      drying: !!(row.ovenLoad || row.production?.ovenId),
+      drying: !!(row.ovenLoads.length || row.production?.ovenId),
       number: documentNumber(row),
       ...stamp(row),
       correction: row.correction,

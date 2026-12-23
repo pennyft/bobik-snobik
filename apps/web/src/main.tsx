@@ -63,6 +63,7 @@ import {
 import '@fontsource-variable/inter/wght.css';
 import './styles/tokens.css';
 
+const Overview = lazy(() => import('./features/overview'));
 const Reports = lazy(() =>
   import('./features/reports').then((module) => ({ default: module.Reports })),
 );
@@ -324,7 +325,7 @@ function App() {
       ? [
           ['/raw-batches/new', 'Приём сырья'],
           ['/production/new', 'Отправить в печь'],
-          ['/production/finish', 'Завершить сушку'],
+          ['/production/finish', 'Выгрузить из печи'],
           ['/packing/new', 'Фасовка'],
         ]
       : []),
@@ -340,7 +341,7 @@ function App() {
     <InventoryState
       key={account?.id}
       draftAccess={
-        account && !account.mustChangePassword
+        account && !account.mustChangePassword && role !== 'M'
           ? { userId: account.id, online: network && sessionChecked }
           : null
       }
@@ -354,9 +355,9 @@ function App() {
             setSelected({ accountId: account.id, role: next });
         }}
       >
-        <PendingInventory />
+        {role !== 'M' && <PendingInventory />}
         <AppUpdate />
-        {draftWarning && <p role="alert">{draftWarning}</p>}
+        {role !== 'M' && draftWarning && <p role="alert">{draftWarning}</p>}
         {account === undefined ? (
           <p role="status">Проверяем сеанс…</p>
         ) : !account ? (
@@ -392,7 +393,11 @@ function App() {
           <section className="panel stack">
             <SectionHeading
               title="Сервер недоступен"
-              note="На этом устройстве доступны черновики. Остатки и журнал обновятся после подключения."
+              note={
+                role === 'M'
+                  ? 'Данные обновятся после подключения.'
+                  : 'На этом устройстве доступны черновики. Остатки и журнал обновятся после подключения.'
+              }
             />
             {draftPaths.map(([path, title]) => (
               <Link className="button secondary" key={path} to={path!}>
@@ -405,6 +410,21 @@ function App() {
             <Route path="/profile" element={profile} />
             <Route path="*" element={<Navigate to="/profile" replace />} />
           </Routes>
+        ) : role === 'M' ? (
+          <Suspense fallback={<p role="status">Загрузка…</p>}>
+            <Routes>
+              <Route path="/profile" element={profile} />
+              <Route path="/login" element={<Navigate to="/" replace />} />
+              {['/', '/production', '/warehouse', '/shipments'].map((path) => (
+                <Route
+                  key={path}
+                  path={path}
+                  element={<Overview key={path} />}
+                />
+              ))}
+              <Route path="*" element={denied} />
+            </Routes>
+          </Suspense>
         ) : (
           <Routes>
             <Route path="/" element={<Dashboard key={role} role={role} />} />
@@ -425,7 +445,11 @@ function App() {
             <Route
               path="/raw-batches/new"
               element={
-                canPost ? <PostStock key="receipts" mode="receipts" /> : denied
+                canPost ? (
+                  <PostStock key={location.key} mode="receipts" />
+                ) : (
+                  denied
+                )
               }
             />
             <Route
@@ -447,6 +471,7 @@ function App() {
               element={
                 canPost || canShip ? (
                   <PackedStock
+                    shippingFirst={role === 'S'}
                     admin={admin}
                     canPack={canPost}
                     canWriteBulk={canShip}
@@ -458,11 +483,13 @@ function App() {
             />
             <Route
               path="/packing/new"
-              element={canPost ? <Packing /> : denied}
+              element={canPost ? <Packing key={location.key} /> : denied}
             />
             <Route
               path="/pack-write-offs/new"
-              element={canPost || canShip ? <PackScrap /> : denied}
+              element={
+                canPost || canShip ? <PackScrap key={location.key} /> : denied
+              }
             />
             <Route
               path="/product-batches"
@@ -491,15 +518,13 @@ function App() {
             />
             <Route
               path="/production/finish"
-              element={
-                canPost ? <FinishDrying key={location.search} /> : denied
-              }
+              element={canPost ? <FinishDrying key={location.key} /> : denied}
             />
             <Route
               path="/production/new"
               element={
                 canPost ? (
-                  <PostStock key="production" mode="production" />
+                  <PostStock key={location.key} mode="production" />
                 ) : (
                   denied
                 )
@@ -524,7 +549,7 @@ function App() {
               path="/shipments/new"
               element={
                 canShip ? (
-                  <ExpenseForm key="shipment" kind="SHIPMENT" />
+                  <ExpenseForm key={location.key} kind="SHIPMENT" />
                 ) : (
                   denied
                 )
@@ -550,7 +575,7 @@ function App() {
               element={
                 canPost || canShip ? (
                   <ExpenseForm
-                    key="write-off"
+                    key={location.key}
                     kind="WRITE_OFF"
                     only={
                       canPost && canShip
@@ -575,7 +600,7 @@ function App() {
             />
             <Route
               path="/admin/operations/new"
-              element={admin ? <BackdateForm /> : denied}
+              element={admin ? <BackdateForm key={location.key} /> : denied}
             />
             <Route
               path="/audit"

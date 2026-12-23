@@ -11,6 +11,7 @@ enum RoleCode {
   P
   S
   A
+  M
 }
 
 enum BatchKind {
@@ -206,7 +207,7 @@ model Operation {
   actor         User                 @relation(fields: [actorId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   effectiveDate DateTime             @map("effective_date") @db.Date
   createdAt     DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
-  ovenLoad      OvenLoad?
+  ovenLoads     OvenLoad[]
   receipt       Receipt?
   production    ProductionRun?
   shipment      Shipment?
@@ -240,16 +241,17 @@ model Receipt {
 }
 
 model OvenLoad {
-  operationId      String         @id @map("operation_id") @db.Uuid
+  operationId      String         @map("operation_id") @db.Uuid
   operation        Operation      @relation(fields: [operationId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   batchId          String         @map("batch_id") @db.Uuid
   source           Batch          @relation("source", fields: [batchId], references: [id], onDelete: Restrict, onUpdate: Restrict)
-  ovenId           String         @unique @map("oven_id") @db.Uuid
+  ovenId           String         @id @map("oven_id") @db.Uuid
   oven             Batch          @relation("oven", fields: [ovenId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   materialSnapshot String         @map("material_snapshot")
   weight           Decimal        @db.Decimal(15, 3)
   production       ProductionRun[]
 
+  @@unique([operationId, batchId])
   @@index([batchId])
   @@map("oven_loads")
 }

@@ -69,6 +69,19 @@ const insufficient = () =>
     'Недостаточный остаток. Проверьте доступный вес и дату операции.',
   );
 
+function loadRows(body: OvenBody) {
+  return ('items' in body ? body.items : [body])
+    .map(({ batchId, weight }) => ({
+      batchId: batchId.toLowerCase(),
+      weight: formatGrams(parseWeight(weight)),
+    }))
+    .sort((a, b) => a.batchId.localeCompare(b.batchId));
+}
+function normalizeLoad(body: OvenBody) {
+  const rows = loadRows(body);
+  return rows.length === 1 ? rows[0]! : { items: rows };
+}
+
 function canonical(command: Command): Command {
   if (command.route === 'packing')
     return {
@@ -94,16 +107,16 @@ function canonical(command: Command): Command {
   if (command.route === 'oven-loads')
     return {
       route: command.route,
-      body: {
-        batchId: command.body.batchId.toLowerCase(),
-        weight: formatGrams(parseWeight(command.body.weight)),
-      },
+      body: normalizeLoad(command.body),
     };
   if (command.route === 'drying')
     return {
       route: command.route,
       body: {
         ovenId: command.body.ovenId.toLowerCase(),
+        inputWeight:
+          command.body.inputWeight &&
+          formatGrams(parseWeight(command.body.inputWeight)),
         productTypeId: command.body.productTypeId.toLowerCase(),
         weight: formatGrams(parseWeight(command.body.weight)),
         batchNumber: command.body.batchNumber,
@@ -201,8 +214,7 @@ function normalizeReplacement(doc: Posting): Posting {
       return {
         kind: doc.kind,
         payload: {
-          batchId: doc.payload.batchId.toLowerCase(),
-          weight: formatGrams(parseWeight(doc.payload.weight)),
+          ...normalizeLoad(doc.payload),
           effectiveDate,
         },
       };
@@ -563,6 +575,21 @@ async function prepareLoad(
   body: OvenBody,
   operation: { id: string; effectiveDate: Date; createdAt: Date },
 ) {
+  const changes: Change[] = [];
+  const numbers: string[] = [];
+  for (const line of loadRows(body)) {
+    const row = await prepareLoadLine(db, line, operation);
+    numbers.push(row.number);
+    changes.push(...row.changes);
+  }
+  return { number: numbers.join(', '), changes };
+}
+
+async function prepareLoadLine(
+  db: Db,
+  body: { batchId: string; weight: string },
+  operation: { id: string; effectiveDate: Date; createdAt: Date },
+) {
   const source = await db.batch.findUnique({
     where: { id: body.batchId, kind: 'RAW' },
     include: { balance: true, materialType: true },
@@ -613,7 +640,6 @@ async function prepareProduction(
   operationId: string,
   preview: boolean,
   fromOven: boolean,
-  replacing?: string,
 ) {
   const {
     inputs: [input],
@@ -630,13 +656,6 @@ async function prepareProduction(
         include: {
           source: true,
           operation: { select: { reversedBy: true } },
-          production: {
-            where: {
-              operation: { reversedBy: null },
-              operationId: replacing ? { not: replacing } : undefined,
-            },
-            select: { operationId: true },
-          },
         },
       },
     },
@@ -651,7 +670,7 @@ async function prepareProduction(
   const load = source.inOven;
   if (
     fromOven &&
-    (!load || load.operation.reversedBy || load.production.length)
+    (!load || load.operation.reversedBy || source.balance.quantity.isZero())
   )
     throw conflict(
       'LOAD_CLOSED',
@@ -659,10 +678,7 @@ async function prepareProduction(
     );
   const raw = load?.source ?? source;
   const inputWeight = new Prisma.Decimal(input.weight);
-  if (
-    load &&
-    (!load.weight.eq(inputWeight) || !load.weight.eq(source.balance.quantity))
-  )
+  if (load && source.balance.quantity.gt(load.weight))
     throw conflict('STOCK_INCONSISTENT', 'Остаток в печи требует проверки');
   if (source.balance.quantity.lt(inputWeight)) throw insufficient();
   await db.$queryRaw`SELECT id FROM product_types WHERE id = ${output.productTypeId}::uuid FOR SHARE`;
@@ -776,7 +792,12 @@ async function asDocument(
       return {
         kind: 'PRODUCTION',
         payload: {
-          inputs: [{ batchId: ovenId, weight: load.weight.toFixed(3) }],
+          inputs: [
+            {
+              batchId: ovenId,
+              weight: command.body.inputWeight ?? load.weight.toFixed(3),
+            },
+          ],
           outputs: [{ productTypeId, weight }],
           batchNumber,
         },
@@ -826,6 +847,8 @@ async function touched(db: Db, document?: Posting) {
     document.kind === 'PACK_WRITE_OFF'
   )
     return [];
+  if (document.kind === 'OVEN_LOAD')
+    return loadRows(document.payload).map((x) => x.batchId);
   return [document.payload.batchId];
 }
 
@@ -856,7 +879,6 @@ type OperationContext = {
   today: string;
   createdAt: Date;
   preview: boolean;
-  replacing?: string;
 };
 type Posted = {
   previewVersion?: string;
@@ -939,7 +961,6 @@ async function documentPost(
       operation.id,
       preview,
       fromOven,
-      context.replacing,
     );
   else
     prepared = await prepareExpense(
@@ -996,7 +1017,8 @@ async function loadOriginal(db: Db, id: string, history = false) {
         },
       },
       reversedBy: true,
-      ovenLoad: {
+      ovenLoads: {
+        orderBy: { batchId: 'asc' },
         include: {
           source: true,
           production: {
@@ -1022,6 +1044,12 @@ async function loadOriginal(db: Db, id: string, history = false) {
       },
       production: {
         include: {
+          load: {
+            select: {
+              materialSnapshot: true,
+              operation: { select: { createdAt: true } },
+            },
+          },
           inputs: true,
           outputs: { include: { batch: { include: { productType: true } } } },
         },
@@ -1088,16 +1116,14 @@ function sourceData(original: Awaited<ReturnType<typeof loadOriginal>>) {
           : skuVersion(x.sku),
     };
   });
-  if (original.ovenLoad) {
-    const l = original.ovenLoad;
-    labels[l.batchId] = l.materialSnapshot + ' · ' + l.source.number;
+  if (original.ovenLoads.length) {
+    const items = original.ovenLoads.map((l) => {
+      labels[l.batchId] = l.materialSnapshot + ' · ' + l.source.number;
+      return { batchId: l.batchId, weight: l.weight.toFixed(3) };
+    });
     document = {
       kind: 'OVEN_LOAD',
-      payload: {
-        batchId: l.batchId,
-        weight: l.weight.toFixed(3),
-        effectiveDate,
-      },
+      payload: { ...normalizeLoad({ items }), effectiveDate },
     };
   } else if (packs && original.packDocument) {
     const reason = original.packDocument.reason ?? undefined;
@@ -1136,9 +1162,15 @@ function sourceData(original: Awaited<ReturnType<typeof loadOriginal>>) {
     production.outputs[0]?.batch.productType
   ) {
     const output = production.outputs[0];
-    if (production.ovenId)
-      labels[production.ovenId] =
-        'В печи · ' + production.inputs[0]!.batchSnapshot;
+    if (production.ovenId && production.load)
+      labels[production.ovenId] = [
+        production.load.materialSnapshot,
+        'партия ' + production.inputs[0]!.batchSnapshot,
+        'загрузка ' +
+          production.load.operation.createdAt.toLocaleString('ru-RU', {
+            timeZone: 'Europe/Minsk',
+          }),
+      ].join(' · ');
     document = {
       kind: 'PRODUCTION',
       payload: {
@@ -1192,6 +1224,11 @@ function sourceData(original: Awaited<ReturnType<typeof loadOriginal>>) {
       'Невозможно восстановить состав документа',
     );
   return {
+    loadMaterials: original.ovenLoads.map((l) => ({
+      batchId: l.batchId,
+      id: l.source.materialTypeId,
+      name: l.materialSnapshot,
+    })),
     raw: original.movements
       .filter((m) => m.batch.materialTypeId)
       .map((m) => ({
@@ -1238,12 +1275,13 @@ async function reverse(
   const { db, userId, request, createdAt, preview } = context;
   await db.$queryRaw`SELECT operation_id FROM shipments WHERE operation_id=${body.originalOperationId}::uuid FOR UPDATE`;
   const original = await loadOriginal(db, body.originalOperationId);
-  if (original.ovenLoad?.production.length)
+  const dependent = original.ovenLoads.flatMap((l) =>
+    l.production.map((p) => p.number),
+  );
+  if (dependent.length)
     throw conflict(
       'LOAD_CLOSED',
-      'Сначала отмените завершение сушки ' +
-        original.ovenLoad.production[0]!.number +
-        '.',
+      'Сначала отмените связанные выгрузки: ' + dependent.join(', ') + '.',
     );
   for (const x of [
     ...(original.packDocument?.items ?? []),
@@ -1370,7 +1408,6 @@ async function reverse(
     (await documentPost(
       {
         ...context,
-        replacing: original.id,
         createdAt: new Date(createdAt.getTime() + 1),
       },
       body.replacement,

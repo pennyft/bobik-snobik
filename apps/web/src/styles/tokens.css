@@ -993,6 +993,19 @@ button:disabled {
   padding-top: 16px;
 }
 
+.result-next {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding-inline: 12px;
+  color: var(--text);
+  font-size: 0.875rem;
+  font-weight: 600;
+  text-underline-offset: 4px;
+}
+
 /* Sign-in and profile */
 .guest-shell {
   min-height: 100dvh;
@@ -1364,10 +1377,6 @@ button.danger {
   background: var(--error);
   border-color: var(--error);
   color: white;
-}
-.delivery-filter {
-  max-width: 320px;
-  margin-block: 14px;
 }
 .status-chip.delivered {
   color: var(--success);
@@ -1989,6 +1998,760 @@ td[data-label='Остаток'] strong {
 .date-shortcuts {
   grid-column: 1/-1;
 }
+.work-heading {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--background);
+  padding-block: 10px;
+  margin-block: -10px 10px;
+}
+.work-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.work-actions .button,
+.work-actions .navigation-tile {
+  min-height: 46px;
+  padding-inline: 18px;
+  font-size: 15px;
+}
+.work-actions .secondary {
+  border-color: var(--control);
+  font-size: 14px;
+}
+.work-actions .button:not(.secondary) {
+  order: -1;
+}
+.app-main:has(.work-heading)
+  :is(.list-search, a, button, summary, input, select) {
+  scroll-margin-block: 84px;
+}
+.quick-actions .navigation-tile[href='/write-offs/new'],
+.app-main .loss-link,
+.app-main .loss-link svg {
+  color: var(--error);
+}
+.oven-summary {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 16px;
+  flex-wrap: wrap;
+  font-size: 14px;
+  color: var(--muted);
+}
+.oven-summary strong {
+  font-size: 18px;
+  color: var(--text);
+  margin-left: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.data-table[data-layout='oven'] .oven-batch {
+  display: flex;
+  width: fit-content;
+  font-size: 13px;
+  color: var(--muted);
+  font-weight: 500;
+  gap: 4px;
+  text-decoration: none;
+}
+.data-table[data-layout='oven'] td:nth-child(2) {
+  white-space: nowrap;
+}
+.data-table[data-layout='oven'] td:nth-child(2),
+.data-table[data-layout='oven'] time {
+  font-variant-numeric: tabular-nums;
+}
+.data-table .row-go {
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 6px;
+  color: var(--primary);
+  background: var(--active);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.data-table[data-layout] td .row-go:is(:hover, :focus-visible, :active) {
+  background: var(--primary);
+  color: var(--surface);
+}
+.data-table .row-go svg {
+  color: inherit;
+}
+.material-list {
+  grid-template-columns: minmax(0, 1fr);
+}
+.material-list .record-editor {
+  padding: 0;
+}
+.material-list summary {
+  min-height: 62px;
+  padding: 9px 14px;
+  cursor: pointer;
+}
+.material-list summary > span {
+  flex: 1;
+  min-width: 0;
+}
+.material-list summary svg {
+  color: var(--muted);
+}
+.material-list summary:hover,
+.material-list details[open] summary {
+  background: var(--active);
+}
+.material-list .table-surface {
+  border: 0;
+  border-radius: 0;
+  margin: 0;
+}
+.material-list .list-search {
+  margin-inline: 12px;
+}
+.material-list summary:focus-visible,
+.mobile-nav :focus-visible {
+  outline-offset: -3px;
+}
+.status-chip[data-status],
+.data-table[data-layout='shipment'] .status-chip {
+  color: var(--muted);
+  font-size: 13px;
+  padding: 0;
+  background: none;
+  font-weight: 500;
+}
+.status-chip[data-status='IN_STOCK'],
+.status-chip[data-status='RECEIVED'],
+.status-chip[data-status='DELIVERED'],
+.data-table[data-layout='shipment'] .delivered {
+  color: var(--success);
+}
+.status-chip[data-status='IN_PROGRESS'],
+.status-chip[data-status='SHIPPED'],
+.data-table[data-layout='shipment'] .waiting {
+  color: #865211;
+}
+.data-table[data-layout='shipment'] .status-chip::before {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  margin-right: 6px;
+  vertical-align: 2px;
+}
+.shipment-number {
+  background: none;
+  color: var(--text);
+  border: 0;
+  padding: 0;
+  min-height: 44px;
+  font-variant-numeric: tabular-nums;
+}
+.shipment-number:hover {
+  background: none;
+  text-decoration: underline;
+}
+.shipment-period summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  min-height: 44px;
+  cursor: pointer;
+  font-size: 14px;
+  list-style: none;
+}
+.shipment-period summary::-webkit-details-marker {
+  display: none;
+}
+.shipment-period[open] summary svg:last-child {
+  transform: rotate(180deg);
+}
+.shipment-tabs {
+  margin-bottom: 2px;
+}
+.shipment-period + .list-search {
+  margin-top: 2px;
+}
+.stock-commands {
+  display: flex;
+  align-items: baseline;
+  gap: 4px 14px;
+  flex-wrap: wrap;
+}
+.stock-commands details[open] {
+  width: 100%;
+}
+.stock-commands summary {
+  min-height: 44px;
+}
+.data-table[data-layout='packed'] td:nth-child(3) {
+  white-space: nowrap;
+}
+@media (min-width: 768px) {
+  .data-table:is(
+      [data-layout='oven'],
+      [data-layout='stock'],
+      [data-layout='packed'],
+      [data-layout='shipment']
+    )
+    td {
+    padding-block: 7px;
+  }
+  .data-table[data-layout='oven'] .oven-batch {
+    margin-bottom: -7px;
+  }
+  .data-table[data-layout='stock'] td:first-child {
+    width: 36%;
+  }
+  .data-table[data-layout='shipment'] td:nth-child(3) {
+    width: 32%;
+  }
+  .data-table[data-layout='shipment'] td:nth-child(6) {
+    white-space: nowrap;
+  }
+}
+.oven-source,
+.oven-totals {
+  display: grid;
+  gap: 3px;
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+.role-picker small,
+.shipment-buyer {
+  grid-column: 1 / -1;
+}
+.role-picker small {
+  font-weight: 400;
+  color: var(--muted);
+}
+.overview {
+  max-width: 1100px;
+  margin-inline: auto;
+  font-variant-numeric: tabular-nums;
+}
+.overview .section-heading {
+  align-items: center;
+  margin-bottom: 14px;
+}
+.overview-refresh {
+  font-weight: 500;
+  gap: 8px;
+}
+.overview .tabs {
+  gap: 24px;
+  margin-bottom: 14px;
+}
+.overview-balance {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 14px clamp(24px, 5vw, 72px);
+  padding: 16px 0 20px;
+  border-bottom: 1px solid var(--border);
+}
+.overview-balance > div {
+  display: grid;
+  gap: 6px;
+}
+.overview-balance span,
+.overview .section-heading p {
+  font-size: 14px;
+  color: var(--muted);
+}
+.overview-balance strong {
+  font-size: clamp(20px, 2vw, 26px);
+  font-weight: 550;
+  line-height: 1.15;
+  letter-spacing: -0.03em;
+}
+.overview-balance > div:first-child strong {
+  font-size: clamp(24px, 2.5vw, 30px);
+  color: var(--success);
+}
+.overview-tools,
+.overview-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 20px;
+}
+.overview-tools {
+  margin: 16px 0 0;
+}
+.overview-tools .list-search,
+.overview-filters .list-search {
+  margin: 0;
+  grid-area: 1/1;
+  max-width: 32rem;
+}
+.overview-tools .list-notice,
+.overview-tools .error,
+.overview-filters .list-notice,
+.overview-filters .error {
+  grid-column: 1/-1;
+}
+.overview-options {
+  grid-area: 1/2;
+  gap: 6px;
+}
+.overview-options[aria-expanded='true'] {
+  border-color: var(--text);
+}
+.overview-zero {
+  grid-area: 2/1/3/-1;
+  color: var(--muted);
+  cursor: pointer;
+  font-weight: 500;
+}
+.overview-zero input[type='checkbox'] {
+  appearance: none;
+  width: 34px;
+  height: 20px;
+  border: 1px solid var(--control);
+  background: var(--control);
+  border-radius: 12px;
+  cursor: pointer;
+}
+.overview-zero input::before {
+  display: block;
+  content: '';
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  margin: 1px;
+  background: var(--surface);
+}
+.overview-zero input:checked {
+  background: var(--primary);
+  border-color: var(--primary);
+}
+.overview-zero input:checked::before {
+  transform: translateX(14px);
+}
+.overview .data-table td {
+  padding: 14px 18px;
+}
+.overview .data-table th {
+  padding: 11px 18px;
+  background: #f1eee8;
+}
+.overview .data-table td:first-child strong {
+  font-weight: 550;
+}
+.overview .data-table td:last-child strong {
+  font-size: 16px;
+}
+.overview .cell-note {
+  font-size: 13px;
+}
+.overview-event time {
+  white-space: nowrap;
+}
+.overview-event,
+.empty-balance {
+  color: var(--muted);
+}
+.overview-event > span:first-child {
+  display: none;
+}
+.overview .data-table td:nth-child(2) {
+  width: 30%;
+  font-size: 13px;
+}
+.overview .data-table td:last-child {
+  width: 18%;
+  text-align: right;
+  white-space: nowrap;
+}
+.overview-filters .tabs {
+  grid-column: 1/-1;
+  grid-row: 1;
+}
+.overview-filters .list-search {
+  grid-area: 2/1;
+}
+.overview-filters .shipment-period {
+  grid-area: 2/2;
+  max-width: 28rem;
+}
+.overview-filters .shipment-period summary {
+  margin-left: auto;
+}
+.shipment-period summary span {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.overview-filters .shipment-period[open] {
+  grid-area: 3/1/4/-1;
+  max-width: none;
+  margin-top: 12px;
+}
+.overview-filters:has([open]) .list-search {
+  grid-column: 1/-1;
+}
+.overview-filters .shipment-period[open] summary {
+  margin-left: 0;
+}
+.overview-filters .period-filter {
+  margin: 6px 0 10px;
+}
+.overview .shipment-tabs button {
+  display: grid;
+  gap: 4px;
+  justify-items: start;
+  font-weight: 500;
+}
+.overview .shipment-tabs strong {
+  font-size: 22px;
+  line-height: 1.15;
+  color: var(--text);
+}
+.overview .shipment-tabs button[aria-pressed='true'] strong {
+  color: var(--success);
+}
+.overview-orders details + details,
+.overview-orders li {
+  border-top: 1px solid var(--border);
+}
+.overview-orders summary {
+  display: grid;
+  grid-template-columns:
+    minmax(90px, 1fr) minmax(0, 3fr) minmax(0, 2fr)
+    120px 20px;
+  grid-template-areas: 'id buyer amount state arrow' 'date buyer amount state arrow';
+  align-items: center;
+  gap: 3px 18px;
+  padding: 16px 18px;
+  list-style: none;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.overview-orders summary::-webkit-details-marker {
+  display: none;
+}
+.overview-orders summary:hover,
+.overview-orders details[open] summary {
+  background: var(--active);
+}
+.overview-orders summary:focus-visible {
+  outline-offset: -3px;
+}
+.overview-orders summary svg {
+  grid-area: arrow;
+  color: var(--muted);
+}
+.overview-orders details[open] summary svg {
+  transform: rotate(180deg);
+}
+.order-id {
+  grid-area: id;
+  font-weight: 600;
+}
+.order-date {
+  grid-area: date;
+  color: var(--muted);
+  font-size: 13px;
+}
+.order-buyer {
+  grid-area: buyer;
+  font-size: 15px;
+  font-weight: 550;
+}
+.order-state {
+  grid-area: state;
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: 6px;
+  color: #80500e;
+  font-size: 13px;
+  font-weight: 550;
+}
+.order-state[data-status='DELIVERED'] {
+  color: var(--success);
+}
+.order-state::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.overview-orders .order-amount {
+  grid-area: amount;
+  display: flex;
+  justify-content: flex-end;
+  align-items: baseline;
+  flex-wrap: wrap;
+  column-gap: 16px;
+  text-align: right;
+}
+.order-amount strong {
+  font-size: 16px;
+}
+.order-times {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 10px;
+  font-size: 13px;
+  color: var(--muted);
+  padding: 12px 18px;
+  background: var(--background);
+}
+.order-times time {
+  color: var(--text);
+}
+.order-times span + span {
+  margin-left: auto;
+}
+.overview-orders .table-lines {
+  padding-inline: 18px;
+}
+.overview-orders li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px 18px;
+  font-size: 14px;
+  padding: 12px 0;
+  overflow-wrap: anywhere;
+}
+.overview-orders li .order-amount {
+  flex-shrink: 0;
+  display: grid;
+  align-content: start;
+  gap: 3px;
+  font-weight: 550;
+}
+.overview-orders li .order-amount span {
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.overview-orders .table-lines li + li {
+  margin-top: 0;
+}
+@media (min-width: 1100px) {
+  .overview-filters .period-filter .form-fields {
+    grid-template-columns: minmax(180px, 1fr) 170px 170px auto;
+  }
+  .overview-filters .shipment-buyer {
+    grid-column: auto;
+  }
+}
+@media (max-width: 950px) {
+  .overview-orders summary {
+    grid-template-columns: minmax(0, 1fr) auto 18px;
+    grid-template-areas: 'id state arrow' 'buyer buyer arrow' 'date amount arrow';
+    gap: 6px 10px;
+  }
+  .order-state {
+    justify-self: end;
+  }
+  .overview-filters .shipment-period {
+    max-width: 250px;
+  }
+}
+@media (max-width: 767px) {
+  .overview .section-heading {
+    margin-bottom: 8px;
+  }
+  .overview-refresh {
+    padding-inline: 10px;
+    font-size: 13px;
+  }
+  .overview .tabs {
+    gap: 18px;
+    margin-bottom: 10px;
+  }
+  .overview .shipment-tabs {
+    gap: 6px;
+  }
+  .overview-balance {
+    padding: 10px 0 16px;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .overview-balance span {
+    font-size: 13px;
+  }
+  .overview-tools {
+    column-gap: 8px;
+  }
+  .overview-filters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .overview-tools {
+    margin-top: 14px;
+  }
+  .overview-zero {
+    font-size: 13px;
+    width: fit-content;
+  }
+  .overview-tools + .table-surface {
+    margin-top: 2px;
+  }
+  .overview .data-table[data-layout] tbody tr {
+    padding: 13px 14px;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: 'title qty' 'event event';
+    align-items: start;
+    row-gap: 5px;
+  }
+  .overview .data-table[data-layout] td:first-child {
+    grid-area: title;
+  }
+  .overview .data-table[data-layout] td:nth-child(2) {
+    grid-area: event;
+    width: auto;
+    text-align: left;
+  }
+  .overview .data-table[data-layout] td:last-child {
+    grid-area: qty;
+    width: auto;
+    align-self: start;
+  }
+  .overview-event > span:first-child {
+    display: inline;
+  }
+  .overview .data-table td:has(.no-addition) {
+    display: none;
+  }
+  .overview-balance > div:last-child {
+    text-align: right;
+  }
+  .overview .data-table[data-layout] tbody tr td:first-child strong {
+    font-size: 15px;
+  }
+  .overview-filters .shipment-period,
+  .overview-filters .shipment-period[open] {
+    grid-area: 3/1;
+    max-width: none;
+    margin: 4px 0 0;
+  }
+  .overview-filters .shipment-period summary {
+    margin-left: 0;
+    font-size: 13px;
+  }
+  .overview .shipment-tabs button {
+    font-size: 13px;
+    padding-inline: 0;
+  }
+  .overview-options span {
+    display: none;
+  }
+  .overview .section-heading p {
+    font-size: 12px;
+  }
+  .overview-orders summary {
+    padding: 14px;
+    column-gap: 6px;
+  }
+  .order-times {
+    display: grid;
+    grid-template-columns: 16px 1fr;
+    align-items: start;
+    gap: 4px 8px;
+    padding: 10px 14px;
+  }
+  .order-times svg {
+    margin-top: 2px;
+  }
+  .order-times span + span {
+    grid-column: 2;
+    margin: 0;
+  }
+  .overview-orders .table-lines {
+    padding-inline: 14px;
+  }
+  .overview-orders .order-amount {
+    column-gap: 8px;
+  }
+  .order-amount strong {
+    font-size: 14px;
+  }
+}
+@media (max-width: 359px) {
+  .period-filter .form-fields:has(.shipment-buyer) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.bulk-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+.unload-mode {
+  display: grid;
+  grid-template-columns: minmax(max-content, 1fr) 1fr;
+  border-radius: 7px;
+  background: var(--active);
+  padding: 3px;
+  gap: 3px;
+}
+.unload-mode label {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 44px;
+  padding-inline: 12px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  cursor: pointer;
+  color: var(--muted);
+}
+.unload-mode label:has(:checked) {
+  color: var(--text);
+  background: var(--surface);
+  border-color: var(--control);
+}
+.unload-mode input[type='radio'] {
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--primary);
+}
+.oven-source {
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+.oven-source > strong {
+  font-size: 1rem;
+}
+.oven-source small,
+.oven-weight small {
+  color: var(--muted);
+}
+.oven-weight small {
+  display: block;
+  margin-top: 5px;
+}
+.oven-source > div,
+.oven-totals > span {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.oven-source > div {
+  margin-top: 8px;
+}
+.oven-totals strong,
+.oven-source > div strong {
+  white-space: nowrap;
+}
 .date-shortcuts {
   display: flex;
   flex-wrap: wrap;
@@ -2074,19 +2837,133 @@ td[data-label='Изменение'] {
   .data-table[data-layout='packed'] td:last-child {
     grid-column: 1/-1;
   }
-  .stock-actions {
-    margin-top: 4px;
-    border-top: 1px solid var(--border);
+  .bulk-actions .button {
+    width: 100%;
   }
-  .data-table[data-layout='oven'] td:nth-child(4),
+  .stock-commands {
+    margin-top: 4px;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .stock-commands .row-go {
+    margin-left: auto;
+    order: 1;
+  }
+  .stock-commands details[open] {
+    order: 2;
+  }
   .data-table[data-layout='shipment'] td:last-child,
   .data-table[data-layout='recent'] td:nth-child(4):not(:last-child) {
     grid-column: 1/-1;
     text-align: left;
   }
-  .data-table[data-layout='oven'] td:last-child {
+  .section-heading.work-heading,
+  .dashboard .section-heading.work-heading {
+    display: contents;
+  }
+  .work-actions {
+    align-items: stretch;
+    position: sticky;
+    top: calc(50px + max(5px, env(safe-area-inset-top)));
+    z-index: 2;
+    padding-block: 10px;
+    background: var(--background);
+    margin-block: 3px 4px;
+  }
+  .work-actions .button,
+  .work-actions .navigation-tile {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
+    padding-inline: 6px;
+    font-size: 14px;
+    text-align: center;
+  }
+  .work-actions .button:only-child,
+  .work-actions .navigation-tile {
+    font-size: 15px;
+  }
+  .dashboard:has(.work-heading) {
+    gap: 8px;
+  }
+  .app-main:has(.work-heading)
+    :is(.list-search, a, button, summary, input, select) {
+    scroll-margin-block-start: calc(132px + env(safe-area-inset-top));
+    scroll-margin-block-end: calc(72px + env(safe-area-inset-bottom));
+  }
+  .data-table[data-layout='oven'] tbody tr,
+  .data-table[data-layout='stock'] tbody tr {
+    grid-template-columns: minmax(0, 1fr) minmax(0, max-content);
+    row-gap: 0;
+    align-items: start;
+    padding: 12px 14px;
+  }
+  .data-table[data-layout='oven'] td:nth-child(2) strong,
+  .data-table[data-layout='stock'] td:nth-child(4) strong,
+  .data-table[data-layout='packed'] td:nth-child(3) strong,
+  .data-table[data-layout='shipment'] td:nth-child(4) strong {
+    font-size: 16px;
+  }
+  .data-table[data-layout='oven'] td:nth-child(3) {
+    grid-area: 2/1;
+    align-self: center;
+  }
+  .data-table[data-layout='oven'] td:nth-child(4) {
+    grid-area: 2/2;
+    align-self: center;
+  }
+  .data-table[data-layout='oven'] td:nth-child(5) {
     grid-column: 1/-1;
+  }
+  .data-table[data-layout='oven'] .oven-batch {
+    margin-block: -3px 0;
+  }
+  .data-table[data-layout='stock'] td:nth-child(4) {
+    grid-area: 1/2;
+  }
+  .data-table[data-layout='stock'] td:nth-child(2) {
+    grid-area: 2/1;
     text-align: left;
+  }
+  .data-table[data-layout='stock'] td:nth-child(3) {
+    grid-area: 3/1;
+  }
+  .data-table[data-layout='stock'] td:nth-child(5) {
+    grid-area: 2/2/4/3;
+    text-align: right;
+    align-self: center;
+  }
+  .data-table[data-layout='stock'] td:first-child a {
+    margin-top: -8px;
+    text-decoration: none;
+  }
+  .data-table[data-layout='shipment'] td:nth-child(3) {
+    font-weight: 600;
+    color: var(--text);
+    font-size: 14px;
+  }
+  .data-table[data-layout='shipment'] tbody tr {
+    padding-block: 6px 12px;
+  }
+  .data-table[data-layout] td .row-go {
+    width: auto;
+    padding-inline: 9px;
+    gap: 5px;
+  }
+  .data-table[data-layout='packed'] td .loss-link {
+    color: var(--error);
+  }
+  .data-table[data-layout='packed'] td:first-child .cell-note {
+    display: inline;
+    font-size: 13px;
+    margin-right: 7px;
+  }
+  .data-table[data-layout='packed'] td:first-child strong {
+    display: block;
+  }
+  .shipment-tabs {
+    justify-content: space-between;
+    gap: 6px;
   }
   .data-table[data-layout='shipment'] td:nth-child(5)::before {
     display: inline;
