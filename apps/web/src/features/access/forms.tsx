@@ -50,14 +50,18 @@ export function ActionForm({
   secondary,
   danger,
   cancelTo,
+  onCancel,
   extraAction,
+  hideSubmit = false,
 }: {
+  hideSubmit?: boolean;
   children?: ReactNode;
   label: string;
   action: (data: FormData) => Promise<void>;
   secondary?: boolean;
   danger?: boolean;
   cancelTo?: string;
+  onCancel?: () => void;
   extraAction?: ReactNode;
 }) {
   const [busy, setBusy] = useState(false);
@@ -93,16 +97,23 @@ export function ActionForm({
         {children}
         <div className="form-actions">
           <button
+            hidden={hideSubmit}
             type="submit"
             className={danger ? 'danger' : secondary ? 'secondary' : undefined}
           >
             {busy ? 'Подождите…' : label}
           </button>
           {extraAction}
-          {cancelTo && (
-            <Link className="button cancel-action" to={cancelTo}>
+          {onCancel ? (
+            <button type="button" className="cancel-action" onClick={onCancel}>
               Отмена
-            </Link>
+            </button>
+          ) : (
+            cancelTo && (
+              <Link className="button cancel-action" to={cancelTo}>
+                Отмена
+              </Link>
+            )
           )}
         </div>
       </fieldset>

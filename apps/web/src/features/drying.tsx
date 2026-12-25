@@ -14,6 +14,9 @@ import {
   DraftInput,
   DraftAccess,
   readDraft,
+  readChoices,
+  listDrafts,
+  useDrafts,
   clearDraft,
   type Draft,
 } from '../lib/drafts';
@@ -30,19 +33,15 @@ import {
   weight,
 } from './inventory';
 
-type Load = {
-  operationId: string;
-  id: string;
-  batchId: string;
-  number: string;
-  name: string;
-  weight: string;
-  loadedWeight: string;
-  actor: string;
-  createdAt: string;
-  productId: string | null;
-  productName: string | null;
-};
+import {
+  available,
+  decimal,
+  local,
+  reserved,
+  savedLoad,
+  type Load,
+} from '../lib/draft-plan';
+import { loadTitle, ovenPath } from '../lib/offline-choices';
 const timestamp = (row: Load) =>
   new Date(row.createdAt).toLocaleString('ru-RU', {
     timeZone: 'Europe/Minsk',
@@ -229,6 +228,16 @@ function productWords(name: string) {
 }
 
 function ChooseLoad() {
+  const { userId } = useContext(DraftAccess) ?? {};
+  const drafts = useDrafts(userId);
+  const loads = available(drafts?.items ?? []).flatMap((s) =>
+    s.load ? [s.load] : [],
+  );
+  const materials = [
+    ...new Map(
+      loads.map((l) => [l.materialId, { id: l.materialId, title: l.name }]),
+    ).values(),
+  ];
   const [material, setMaterial] = useState('');
   const navigate = useNavigate();
   return (
@@ -239,6 +248,7 @@ function ChooseLoad() {
           label="Вид сырья"
           name="ovenMaterial"
           path="/oven-loads/materials"
+          extra={materials}
           title={(row) => row.name}
           onPick={setMaterial}
         />
@@ -247,21 +257,19 @@ function ChooseLoad() {
             key={material}
             name="loadId"
             label="Партия в печи"
-            path={
-              '/oven-loads?materialId=' +
-              encodeURIComponent(material) +
-              '&sort=asc'
-            }
-            title={(row) =>
-              '№ ' +
-              row.number +
-              ' · ' +
-              kg(row.weight) +
-              ' · ' +
-              timestamp(row)
-            }
+            path={ovenPath(material)}
+            extra={loads
+              .filter((l) => l.materialId === material)
+              .map((l) => ({ id: l.id, title: loadTitle(l) + ' · Черновик' }))}
+            title={loadTitle}
+            metadata={(load) => ({
+              load: { ...load, actor: 'Сохранённая загрузка' },
+            })}
             onPick={(id) => {
-              if (id) void navigate(finishPath(id));
+              if (id)
+                void navigate(
+                  finishPath(id) + '&material=' + encodeURIComponent(material),
+                );
             }}
           />
         )}
@@ -276,6 +284,7 @@ function ChooseLoad() {
 export function FinishDrying() {
   const [params] = useSearchParams();
   const selected = params.get('ovenId');
+  const material = params.get('material');
   const { userId, online } = useContext(DraftAccess) ?? {};
   const [savedDraft, setSavedDraft] = useState<Draft>();
   const [load, setLoad] = useState<Load>();
@@ -285,7 +294,7 @@ export function FinishDrying() {
   useEffect(() => {
     let active = true;
     async function open() {
-      if (!userId) return;
+      if (!userId || load) return;
       const draft = await readDraft(userId, 'drying');
       if (!active) return;
       setSavedDraft(draft);
@@ -293,33 +302,51 @@ export function FinishDrying() {
       const saved = new URLSearchParams(draft?.fields).get('ovenId');
       const id = selected || saved;
       if (!id) {
-        if (!online)
-          throw Error('Для выбора новой загрузки подключитесь к серверу.');
         setLoad(undefined);
         setChoose(true);
         return;
       }
       setChoose(false);
-      if (saved && saved !== id)
-        throw Error(
-          'Сохранён черновик другой загрузки. Сначала проверьте его.',
-        );
-      const snapshot = new URLSearchParams(draft?.fields).get('load');
-      if (snapshot && (!online || draft?.pending)) {
-        const stored = JSON.parse(snapshot) as Load;
-        if (
-          stored.id !== id ||
-          typeof stored.weight !== 'string' ||
-          typeof stored.name !== 'string' ||
-          (stored.productName !== null &&
-            typeof stored.productName !== 'string')
-        )
-          throw Error('Не удалось проверить сохранённую загрузку.');
-        if (active) setLoad(stored);
+      const snapshot = savedLoad(new URLSearchParams(draft?.fields));
+      if (snapshot && snapshot.id === id) {
+        if (active) setLoad(snapshot);
         return;
       }
-      const current = await activeLoad(id);
-      if (active) setLoad(current);
+      const all = await listDrafts(userId);
+      if (local(id)) {
+        const row = available(all, draft?.id).find((x) => x.id === id)?.load;
+        if (!row)
+          throw Error(
+            'Загрузка изменилась. Откройте черновики и проверьте остаток.',
+          );
+        if (active) setLoad(row);
+        return;
+      }
+      const current = online
+        ? await activeLoad(id)
+        : material
+          ? (await readChoices(userId, ovenPath(material)))?.options.find(
+              (x) => x.id === id,
+            )?.load
+          : undefined;
+      if (!current)
+        throw Error(
+          'Нет сохранённых данных об этой загрузке. Подключитесь к серверу.',
+        );
+      const planned = reserved(all, draft?.id).get(id) ?? 0n;
+      const remaining = weightInGrams(current.weight) - planned;
+      if (remaining <= 0n)
+        throw Error('Весь остаток уже указан в черновиках выгрузки.');
+      if (active)
+        setLoad(
+          planned
+            ? {
+                ...current,
+                weight: decimal(remaining),
+                reserved: decimal(planned),
+              }
+            : current,
+        );
     }
     void open().catch((e) => {
       if (active) setError(message(e));
@@ -327,7 +354,7 @@ export function FinishDrying() {
     return () => {
       active = false;
     };
-  }, [selected, userId, online, retry]);
+  }, [selected, material, userId, online, retry, load]);
   if (choose && !selected && !error && !load) return <ChooseLoad />;
   if (
     !load ||
@@ -338,6 +365,7 @@ export function FinishDrying() {
       <section className="panel">
         <p role="alert">{error}</p>
         <div className="toolbar">
+          <Link to="/drafts">К черновикам</Link>
           <Link to="/production">К загрузкам</Link>
           {selected && savedDraft && (
             <Link to="/production/finish">Открыть черновик</Link>
@@ -427,6 +455,7 @@ export function FinishDrying() {
         }
         if (
           !partial &&
+          !load.reserved &&
           weightInGrams(current.weight) !== weightInGrams(load.weight)
         )
           throw Error(
@@ -467,16 +496,24 @@ export function FinishDrying() {
         };
       }}
     >
+      <input type="hidden" name="loadNumber" value={load.number} />
       <input type="hidden" name="ovenId" value={load.id} />
       <input type="hidden" name="load" value={JSON.stringify(load)} />
       <div className="oven-source">
         <strong>{load.name}</strong>
         <span>Партия № {load.number}</span>
         <small>
-          {timestamp(load)} · {load.actor}
+          {local(load.id) ? 'Черновик загрузки · ' : ''}
+          {timestamp(load)}
+          {!local(load.id) && ' · ' + load.actor}
         </small>
         <div>
-          В печи <strong>{kg(load.weight)}</strong>
+          {load.reserved
+            ? 'Свободно с учётом черновиков'
+            : local(load.id)
+              ? 'По черновику'
+              : 'В печи'}{' '}
+          <strong>{kg(load.weight)}</strong>
         </div>
       </div>
       <Picker<Entry>

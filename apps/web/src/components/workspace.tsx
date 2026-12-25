@@ -23,6 +23,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import type { Role, User } from '../lib/api';
+import { useDrafts } from '../lib/drafts';
 import { labels } from '../features/access/forms';
 
 export function permissions(roles: Role[]) {
@@ -149,6 +150,7 @@ export function AppShell({
 }) {
   const { pathname, search } = useLocation();
   const menu = useRef<HTMLDialogElement>(null);
+  const drafts = useDrafts(role === 'M' ? undefined : account?.id);
   const [open, setOpen] = useState<'stock' | 'more'>();
   useEffect(() => {
     menu.current?.close();
@@ -201,6 +203,12 @@ export function AppShell({
     ...(access.admin ? [corrections, reports] : []),
   ];
   const management = [
+    {
+      to: '/drafts',
+      label:
+        'Черновики' + (drafts?.items.length ? ' · ' + drafts.items.length : ''),
+      icon: ScrollText,
+    },
     ...(directoryPath ? [directory] : []),
     ...(access.admin ? [employees, audit] : []),
   ];
@@ -362,7 +370,12 @@ export function AppShell({
             onClick={() => setOpen('more')}
           >
             <MoreHorizontal size={21} />
-            <span>Ещё</span>
+            <span>
+              Ещё
+              {drafts?.items.length ? (
+                <sup aria-hidden="true"> {drafts.items.length}</sup>
+              ) : null}
+            </span>
           </button>
         )}
       </nav>

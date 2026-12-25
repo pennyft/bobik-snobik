@@ -1,5 +1,15 @@
-import Dexie, { type EntityTable } from 'dexie';
-import { createContext } from 'react';
+import { createContext, useEffect, useState } from 'react';
+import {
+  consumption,
+  local,
+  parents,
+  reserved,
+  resolveChild,
+  supplies,
+  type Balance,
+  type Load,
+} from './draft-plan';
+import Dexie, { liveQuery, type EntityTable } from 'dexie';
 
 export type DraftFields = [string, string][];
 type Pending = {
@@ -28,6 +38,9 @@ export type Option = {
   packGrams?: number;
   version?: string;
   quantity?: string;
+  number?: string;
+  load?: Load;
+  source?: string;
 };
 type Choices = {
   key: string;
@@ -58,8 +71,74 @@ export const DraftInput = createContext<DraftFields>([]);
 export const draftLifetime = 7 * 24 * 60 * 60 * 1000;
 export const storageFailure =
   'Хранилище устройства недоступно. Черновик может быть не сохранён.';
-export const readDraft = (userId: string, mode: string) =>
-  db.drafts.get({ userId, mode });
+
+export function activeDraftId() {
+  return (
+    new URLSearchParams(location.search).get('draft') ||
+    (history.state?.bobikDraft as string | undefined)
+  );
+}
+export async function readDraft(
+  userId: string,
+  mode: string,
+  id = activeDraftId(),
+) {
+  if (mode.startsWith('corrections')) return db.drafts.get({ userId, mode });
+  if (!id) return;
+  const draft = await db.drafts.get(id);
+  if (!draft || draft.userId !== userId || draft.mode !== mode)
+    throw new DraftConflict();
+  return draft;
+}
+export const listDrafts = (userId: string) =>
+  db.drafts.where({ userId }).sortBy('createdAt');
+export function useDrafts(userId?: string) {
+  const [result, set] = useState<{
+    userId: string;
+    items: Draft[];
+    error?: string;
+  }>();
+  useEffect(() => {
+    if (!userId) return;
+    const subscription = liveQuery(() => listDrafts(userId)).subscribe({
+      next: (items) => set({ userId, items }),
+      error: () => set({ userId, items: [], error: storageFailure }),
+    });
+    return () => subscription.unsubscribe();
+  }, [userId]);
+  return result?.userId === userId ? result : undefined;
+}
+export class DraftDependency extends Error {}
+function validateLinks(next: Draft, previous: Draft | undefined, all: Draft[]) {
+  const used = reserved(all, next.id);
+  const inputs = all
+    .filter((d) => d.id !== next.id && !d.pending)
+    .flatMap(supplies);
+  for (const [id, n] of consumption(next.mode, next.fields)) {
+    if (!local(id)) continue;
+    const item = inputs.find((x) => x.id === id);
+    if (!item || n + (used.get(id) ?? 0n) > item.amount)
+      throw new DraftDependency(
+        'Проверьте источник и вес. Часть остатка уже указана в других черновиках.',
+      );
+  }
+  if (!previous) return;
+  const outputs = supplies(next);
+  for (const old of supplies(previous)) {
+    if (!used.has(old.id)) continue;
+    const changed = outputs.find((x) => x.id === old.id);
+    if (
+      !changed ||
+      changed.source !== old.source ||
+      changed.number !== old.number ||
+      changed.amount < used.get(old.id)!
+    )
+      throw new DraftDependency(
+        'Эта позиция нужна следующему черновику. Сначала измените зависимый документ.',
+      );
+  }
+}
+
 export const countDrafts = (userId: string) =>
   db.drafts.where({ userId }).count();
 export class DraftConflict extends Error {
@@ -73,9 +152,19 @@ function checkVersion(actual: Draft | undefined, expected: Draft | undefined) {
   if (actual?.id !== expected?.id || actual?.revision !== expected?.revision)
     throw new DraftConflict();
 }
-export async function clearDraft(expected: Draft) {
+export async function clearDraft(expected: Draft, balances?: Balance[]) {
   await db.transaction('rw', db.drafts, async () => {
     checkVersion(await db.drafts.get(expected.id), expected);
+    if (expected.pending && !balances)
+      throw new DraftDependency('Сначала проверьте результат отправки.');
+    for (const child of await listDrafts(expected.userId)) {
+      if (!parents(child).includes(expected.id)) continue;
+      if (!balances || child.pending)
+        throw new DraftDependency(
+          'Сначала удалите или измените связанные черновики.',
+        );
+      await db.drafts.put(resolveChild(child, expected, balances));
+    }
     await db.drafts.delete(expected.id);
   });
 }
@@ -98,6 +187,7 @@ export async function verifyDraftAccess(userId: string, signature: string) {
 
 async function saveDraft(
   expected: Draft | undefined,
+  id: string,
   userId: string,
   mode: string,
   fields: DraftFields,
@@ -111,7 +201,11 @@ async function saveDraft(
     db.accounts,
     async () => {
       if (!(await db.accounts.get(userId))) throw new DraftConflict();
-      const previous = await readDraft(userId, mode);
+      const previous = mode.startsWith('corrections')
+        ? await readDraft(userId, mode)
+        : await db.drafts.get(id);
+      if (previous && (previous.userId !== userId || previous.mode !== mode))
+        throw new DraftConflict();
       checkVersion(previous, expected);
       if (
         previous?.pending &&
@@ -127,7 +221,7 @@ async function saveDraft(
       const now = Date.now();
       const draft: Draft = {
         revision: crypto.randomUUID(),
-        id: previous?.id ?? crypto.randomUUID(),
+        id,
         userId,
         mode,
         schemaVersion: 1,
@@ -139,6 +233,10 @@ async function saveDraft(
         idempotencyKey: pending?.key,
         pending,
       };
+      if (!previous?.pending && state !== 'conflict')
+        validateLinks(draft, previous, await listDrafts(userId));
+      if (pending && parents(draft).length)
+        throw new DraftDependency('Сначала проведите исходные черновики.');
       await db.drafts.put(draft);
       return draft;
     },
@@ -148,7 +246,13 @@ async function saveDraft(
 // Serialize autosaves from this form; IndexedDB checks the version shared across tabs.
 export class DraftWriter {
   private tail: Promise<unknown> = Promise.resolve();
-  constructor(private current?: Draft) {}
+  readonly id: string;
+  constructor(
+    private current?: Draft,
+    id: string = crypto.randomUUID(),
+  ) {
+    this.id = current?.id ?? id;
+  }
   save(
     user: string,
     mode: string,
@@ -159,6 +263,7 @@ export class DraftWriter {
     const task = this.tail.then(async () => {
       this.current = await saveDraft(
         this.current,
+        this.id,
         user,
         mode,
         fields,
@@ -170,17 +275,47 @@ export class DraftWriter {
     this.tail = task.catch(() => undefined);
     return task;
   }
-  async clear() {
-    await this.tail;
-    if (this.current) await clearDraft(this.current);
-    this.current = undefined;
+  clear(balances?: Balance[]) {
+    const task=this.tail.then(async()=>{
+      if (this.current) await clearDraft(this.current, balances);
+      this.current = undefined;
+    });
+    this.tail=task.catch(()=>undefined);
+    return task;
   }
+}
+// A complete refresh must also drop groups whose final batch has been consumed.
+export async function replaceChoiceGroups(
+  userId: string,
+  prefix: string,
+  groups: Map<string, Option[]>,
+) {
+  await db.transaction('rw', db.accounts, db.choices, async () => {
+    if (!(await db.accounts.get(userId))) return;
+    const keys = await db.choices.where({ userId }).primaryKeys();
+    const start = JSON.stringify([userId, prefix]).slice(0, -2);
+    await db.choices.bulkDelete(keys.filter((key) => key.startsWith(start)));
+    await db.choices.bulkPut(
+      [...groups].map(([path, options]) => ({
+        key: JSON.stringify([userId, path]),
+        userId,
+        options,
+        updatedAt: Date.now(),
+      })),
+    );
+  });
 }
 export const readChoices = (userId: string, path: string) =>
   db.choices.get(JSON.stringify([userId, path]));
-export const saveChoices = (userId: string, path: string, options: Option[]) =>
-  db.transaction('rw', db.choices, async () => {
-    const previous = await readChoices(userId, path);
+export const saveChoices = (
+  userId: string,
+  path: string,
+  options: Option[],
+  replace = false,
+) =>
+  db.transaction('rw', db.choices, db.accounts, async () => {
+    if (!(await db.accounts.get(userId))) return;
+    const previous = replace ? undefined : await readChoices(userId, path);
     const items = new Map(
       [
         ...options,
@@ -192,7 +327,7 @@ export const saveChoices = (userId: string, path: string, options: Option[]) =>
     await db.choices.put({
       key: JSON.stringify([userId, path]),
       userId,
-      options: [...items.values()].slice(0, 100),
+      options: [...items.values()],
       updatedAt: Date.now(),
     });
   });

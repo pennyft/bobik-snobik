@@ -2,17 +2,25 @@ import {
   createContext,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
   type ContextType,
 } from 'react';
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
+import {
+  Link,
+  useLocation,
+  useNavigate,
+  useParams,
+  useSearchParams,
+} from 'react-router';
 import {
   ArrowRight,
   Ban,
   Check,
   ChevronDown,
+  Files,
   Flame,
   PackagePlus,
   Pencil,
@@ -38,6 +46,9 @@ import {
   DraftAccess,
   DraftInput,
   DraftConflict,
+  DraftDependency,
+  activeDraftId,
+  useDrafts,
   DraftWriter,
   draftLifetime,
   formFields,
@@ -50,6 +61,16 @@ import {
   type Option,
 } from '../lib/drafts';
 
+import {
+  available,
+  consumption,
+  parents,
+  filledDraft,
+  decimal,
+  local,
+  reserved,
+} from '../lib/draft-plan';
+import { rawPath } from '../lib/offline-choices';
 export type Batch = {
   materialId?: string;
   productId?: string;
@@ -162,7 +183,7 @@ const journalUrl: Record<PostingMode, string> = {
   'admin/operations': '/admin/corrections',
   corrections: '/admin/corrections',
 };
-type PostingMode =
+export type PostingMode =
   | 'packing'
   | 'pack-write-offs'
   | 'receipts'
@@ -172,7 +193,7 @@ type PostingMode =
   | 'write-offs'
   | 'admin/operations'
   | 'corrections';
-const resultTitles: Record<PostingMode, string> = {
+export const resultTitles: Record<PostingMode, string> = {
   receipts: 'Приём сырья',
   production: 'Загрузка в печь',
   drying: 'Выпуск',
@@ -183,7 +204,7 @@ const resultTitles: Record<PostingMode, string> = {
   'admin/operations': 'Документ задним числом',
   corrections: 'Корректировка',
 };
-const modeUrl = (mode: PostingMode) =>
+export const modeUrl = (mode: PostingMode) =>
   ({
     packing: '/packing/new',
     'pack-write-offs': '/pack-write-offs/new',
@@ -195,6 +216,15 @@ const modeUrl = (mode: PostingMode) =>
     'admin/operations': '/admin/operations/new',
     corrections: '/admin/corrections/new',
   })[mode];
+export function draftUrl(d: Pick<Draft, 'mode' | 'id'>) {
+  const mode = d.mode.split('?')[0] as PostingMode;
+  return (
+    modeUrl(mode) +
+    (mode === 'corrections'
+      ? d.mode.slice(mode.length)
+      : '?draft=' + encodeURIComponent(d.id))
+  );
+}
 const resultLinks: Record<PostingMode, [string, string]> = {
   receipts: ['Принять ещё', 'К сырью'],
   production: ['Загрузить ещё', 'Вернуться в печь'],
@@ -210,10 +240,14 @@ const resultLinks: Record<PostingMode, [string, string]> = {
 function ResultActions({
   mode,
   posted,
+  draftCount,
+  following,
   ready,
 }: {
   mode: PostingMode;
   posted: Posted;
+  draftCount: number;
+  following?: Draft;
   ready: boolean;
 }) {
   const oven = useList('/oven-loads?pageSize=1', mode === 'drying');
@@ -229,41 +263,69 @@ function ResultActions({
         ? posted.balances[1]
         : undefined;
   return (
-    <div className="result-actions">
-      {canRepeat && (
-        <Link className="button" replace to={modeUrl(mode)}>
-          {repeat}
-        </Link>
-      )}
-      <Link
-        className={canRepeat ? 'button secondary' : 'button'}
-        replace
-        to={
-          raw ? '/raw-batches' : product ? '/product-batches' : journalUrl[mode]
-        }
-      >
-        {raw ? 'К сырью' : product ? 'К высушенной продукции' : back}
-      </Link>
-      {next && (
+    <>
+      <div className="result-actions">
+        {following ? (
+          <Link className="button" replace to={draftUrl(following)}>
+            Следующий черновик
+          </Link>
+        ) : (
+          canRepeat && (
+            <Link className="button" replace to={modeUrl(mode)}>
+              {repeat}
+            </Link>
+          )
+        )}
         <Link
-          className="result-next"
+          className={following || canRepeat ? 'button secondary' : 'button'}
           replace
           to={
-            mode === 'receipts'
-              ? '/production/new?batchId=' + next.batchId
-              : '/packing/new?productId=' + next.batchId
+            raw
+              ? '/raw-batches'
+              : product
+                ? '/product-batches'
+                : journalUrl[mode]
           }
         >
-          {mode === 'receipts' ? 'Отправить в печь' : 'Фасовать'}{' '}
-          <span aria-hidden="true">→</span>
+          {raw ? 'К сырью' : product ? 'К высушенной продукции' : back}
         </Link>
+      </div>
+      {(next || draftCount > 0) && (
+        <nav className="result-more" aria-label="Другие действия">
+          {next && (
+            <Link
+              replace
+              to={
+                mode === 'receipts'
+                  ? '/production/new?batchId=' + next.batchId
+                  : '/packing/new?productId=' + next.batchId
+              }
+            >
+              {mode === 'receipts' ? (
+                <Flame size={18} aria-hidden="true" />
+              ) : (
+                <PackagePlus size={18} aria-hidden="true" />
+              )}
+              {mode === 'receipts' ? 'Отправить в печь' : 'Фасовать'}
+              <ArrowRight size={16} aria-hidden="true" />
+            </Link>
+          )}
+          {draftCount > 0 && (
+            <Link to="/drafts">
+              <Files size={18} aria-hidden="true" />
+              Черновики · {draftCount}
+              <ArrowRight size={16} aria-hidden="true" />
+            </Link>
+          )}
+        </nav>
       )}
-    </div>
+    </>
   );
 }
 const storage = createContext<{
   intent?: Intent;
   setIntent: (value?: Intent) => void;
+  notifySaved: (path: string, target: string) => void;
 } | null>(null);
 
 export function InventoryState({
@@ -274,19 +336,64 @@ export function InventoryState({
   draftAccess: ContextType<typeof DraftAccess>;
 }) {
   const [intent, setIntent] = useState<Intent>();
+  const items = useDrafts(draftAccess?.userId)?.items;
+  const pending = items?.some((d) => !!d.pending);
+  const [notice, show] = useState<{
+    path: string;
+    saved?: number;
+    target: string;
+  }>();
+  const online = draftAccess?.online;
+  const lastOnline = useRef(online);
+  const { pathname } = useLocation();
   useEffect(() => {
-    if (!intent?.uncertain) return;
+    if (
+      online &&
+      lastOnline.current === false &&
+      items?.length &&
+      pathname !== '/drafts'
+    )
+      show({ path: '/drafts', target: pathname });
+    lastOnline.current = online;
+  }, [online, items, pathname]);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => show(undefined), 5500);
+    return () => clearTimeout(timer);
+  }, [notice]);
+  useEffect(() => {
+    if (!pending && !intent?.uncertain) return;
     const warn = (event: BeforeUnloadEvent) => {
       event.preventDefault();
       event.returnValue = true;
     };
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
-  }, [intent?.uncertain]);
+  }, [pending, intent?.uncertain]);
   return (
-    <storage.Provider value={{ intent, setIntent }}>
+    <storage.Provider
+      value={{
+        intent,
+        setIntent,
+        notifySaved: (path, target) =>
+          show({ path, saved: Date.now(), target }),
+      }}
+    >
       <DraftAccess.Provider value={draftAccess}>
         {children}
+        {notice && notice.target === pathname && draftAccess && (
+          <div className="draft-toast" role="status">
+            <Check size={18} aria-hidden="true" />
+            <span>
+              {notice.saved
+                ? 'Черновик сохранён в ' + draftTime.format(notice.saved)
+                : 'Связь восстановлена'}
+            </span>
+            <Link onClick={() => show(undefined)} to={notice.path}>
+              {notice.saved ? 'Открыть' : 'К черновикам'}
+            </Link>
+          </div>
+        )}
       </DraftAccess.Provider>
     </storage.Provider>
   );
@@ -294,6 +401,31 @@ export function InventoryState({
 
 export function PendingInventory() {
   const intent = useContext(storage)?.intent;
+  const user = useContext(DraftAccess);
+  const items = useDrafts(user?.userId)?.items;
+  const pending = items?.some((d) => !!d.pending && d.id !== activeDraftId());
+  if (pending && !intent?.uncertain && location.pathname !== '/drafts')
+    return (
+      <p className="pending-banner" role="status">
+        Есть отправки без подтверждения.{' '}
+        <Link to="/drafts">Проверить черновики</Link>
+      </p>
+    );
+  if (!intent?.uncertain && user?.online && items?.length) {
+    const count = items.filter(
+      (d) =>
+        journalUrl[d.mode.split('?')[0] as PostingMode] === location.pathname ||
+        (location.pathname === '/product-batches' && d.mode === 'packing'),
+    ).length;
+    if (count)
+      return (
+        <Link className="section-drafts" to="/drafts">
+          <Files size={18} />
+          Черновики · {count}
+          <ArrowRight size={16} />
+        </Link>
+      );
+  }
   return (
     intent?.uncertain && (
       <p className="pending-banner" role="status">
@@ -844,6 +976,10 @@ function Runs({ filter, admin }: { filter: URLSearchParams; admin: boolean }) {
   );
 }
 
+function draftPlan(rows: Draft[], except?: string) {
+  return { options: available(rows, except), used: reserved(rows, except) };
+}
+const Plan = createContext(draftPlan([]));
 export function Picker<T extends { id: string }>({
   path,
   label,
@@ -858,7 +994,9 @@ export function Picker<T extends { id: string }>({
   emptyLabel,
   shared,
   suggest,
+  extra = [],
 }: {
+  extra?: Option[];
   path: string;
   label: string;
   position?: number;
@@ -878,6 +1016,7 @@ export function Picker<T extends { id: string }>({
   const userId = access?.userId;
   const online = access?.online ?? true;
   const list = useList<T>(path, online, shared);
+  const { used, options: localOptions } = useContext(Plan);
   const [selected, setSelected] = useState<Option | undefined>(() => {
     const id = fields.get(name);
     return id
@@ -917,7 +1056,40 @@ export function Picker<T extends { id: string }>({
       active = false;
     };
   }, [online, userId, path, optionSignature]);
-  const choices = online ? options : (cached?.options ?? []);
+  const fromDrafts: Option[] = localOptions
+    .filter(
+      (s) =>
+        (s.kind === 'raw' && path === rawPath(s.materialId!)) ||
+        (s.kind === 'packed' && path === '/packed-stock') ||
+        (s.kind === 'product' &&
+          path.startsWith('/batches?') &&
+          path.includes('kind=PRODUCT')),
+    )
+    .filter(
+      (o) =>
+        !online || o.title.toLowerCase().includes(list.search.toLowerCase()),
+    );
+  const base = online ? options : (cached?.options ?? []);
+  const choices: Option[] = [
+    ...extra.filter(
+      (o) =>
+        !base.some((x) => x.id === o.id) &&
+        (!online || o.title.toLowerCase().includes(list.search.toLowerCase())),
+    ),
+    ...fromDrafts,
+    ...base,
+  ];
+  const planned =
+    selected && (path.startsWith('/batches?') || path === '/packed-stock')
+      ? used.get(selected.id)
+      : undefined;
+  const selectedOption = choices.find((o) => o.id === selected?.id);
+  const planUnits = path === '/packed-stock';
+  const quantity = selectedOption?.quantity ?? selected?.quantity;
+  const remaining =
+    quantity && planned
+      ? (planUnits ? BigInt(quantity) : weightInGrams(quantity)) - planned
+      : undefined;
   const suggested =
     suggest && !selected && !list.search
       ? choices.filter((item) => suggest(item.title)).slice(0, 4)
@@ -954,6 +1126,39 @@ export function Picker<T extends { id: string }>({
         />
       </RequiredField>
       <input type="hidden" name={`${name}Label`} value={chosen?.title ?? ''} />
+      {selected && local(selected.id) && (
+        <small>Из черновика · сначала проведите исходный документ</small>
+      )}
+      {planned !== undefined &&
+        planned > 0n &&
+        selected &&
+        !local(selected.id) && (
+          <small>
+            В других черновиках:{' '}
+            {planUnits ? String(planned) + ' пач.' : kg(decimal(planned))}
+            {remaining !== undefined &&
+              (remaining < 0n
+                ? ' · Не хватает остатка'
+                : ' · Свободно ' +
+                  (planUnits ? remaining + ' пач.' : kg(decimal(remaining))))}
+          </small>
+        )}
+      {path.startsWith('/batches?kind=RAW') && (
+        <>
+          <input
+            type="hidden"
+            name={name.replace('batch', 'number')}
+            value={
+              selectedOption?.number ??
+              fields.get(name.replace('batch', 'number')) ??
+              ''
+            }
+          />
+          {!online && selectedOption?.quantity && (
+            <small>На момент сохранения: {kg(selectedOption.quantity)}</small>
+          )}
+        </>
+      )}
       {suggested.length > 0 && (
         <div className="toolbar" role="group" aria-label="Похожие названия">
           {suggested.map((option) => (
@@ -987,7 +1192,9 @@ export function Picker<T extends { id: string }>({
       {online && !list.result && !list.error && (
         <small>Загрузка вариантов…</small>
       )}
-      {online && list.result?.total === 0 && <small>Записей нет</small>}
+      {online && !choices.length && list.result?.total === 0 && (
+        <small>Записей нет</small>
+      )}
     </div>
   );
 }
@@ -1017,6 +1224,38 @@ const draftTime = new Intl.DateTimeFormat('ru-RU', {
   minute: '2-digit',
 });
 
+// Packing and shipment use different version tokens. Check the original SKU
+// before accepting its current stock version during manual review.
+async function checkPackedSources(values: FormData) {
+  const keys = [...values.keys()].filter(
+    (k) =>
+      (k === 'version' || k.startsWith('version-')) &&
+      field(values, k).startsWith('packing:'),
+  );
+  if (!keys.length) return;
+  const ids = keys.map((k) => field(values, k.replace('version', 'sku')));
+  const query =
+    '?pageSize=100&skuIds=' + encodeURIComponent([...new Set(ids)].join(','));
+  type Versions = {
+    items: { id: string; version: string; packGrams: number }[];
+  };
+  const [skus, stock] = await Promise.all([
+    api<Versions>('/skus' + query),
+    api<Versions>('/packed-stock' + query),
+  ]);
+  keys.forEach((key, i) => {
+    const sku = skus.items.find((x) => x.id === ids[i]),
+      item = stock.items.find((x) => x.id === ids[i]);
+    if (
+      !sku ||
+      !item ||
+      'packing:' + sku.version !== field(values, key) ||
+      item.packGrams !== Number(field(values, key.replace('version', 'grams')))
+    )
+      throw Error('Товар изменился или закончился. Выберите его заново.');
+    values.set(key, item.version);
+  });
+}
 export function PostingForm({
   initialFields,
   confirmLabel = 'Провести',
@@ -1040,7 +1279,17 @@ export function PostingForm({
 }) {
   const context = useContext(storage);
   if (!context) throw new Error('Inventory state unavailable');
-  const { intent, setIntent } = context;
+  const [localIntent, setLocalIntent] = useState<Intent>();
+  const { intent, setIntent } =
+    mode === 'corrections'
+      ? context
+      : { intent: localIntent, setIntent: setLocalIntent };
+  const route = useLocation();
+  const [storedId] = useState(activeDraftId);
+  const [unavailable, setUnavailable] = useState(false);
+  const navigate = useNavigate();
+  const closing = useRef(false);
+  const changed = useRef(false);
   const [posted, setPosted] = useState<Posted>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -1051,23 +1300,20 @@ export function PostingForm({
   const [draft, setDraft] = useState<Draft>();
   const [legacy, setLegacy] = useState(false);
   const [ready, setReady] = useState(false);
-  const [draftStatus, setDraftStatus] = useState<
-    string | { savedAt: number; manual?: boolean }
-  >('');
+  const [draftStatus, setDraftStatus] = useState<string | { savedAt: number }>(
+    '',
+  );
   const lastSave = useRef(0);
   const saving = draftStatus === savingDraftLabel;
-  const justSaved = typeof draftStatus === 'object' && draftStatus.manual;
-  useEffect(() => {
-    if (typeof draftStatus === 'string' || !draftStatus.manual) return;
-    const timer = window.setTimeout(() => {
-      setDraftStatus((current) =>
-        current === draftStatus ? { savedAt: draftStatus.savedAt } : current,
-      );
-    }, 2500);
-    return () => window.clearTimeout(timer);
-  }, [draftStatus]);
   const writer = useRef(new DraftWriter());
   const fields = useRef<DraftFields>([]);
+  const records = useDrafts(userId);
+  const draftId = draft?.id ?? writer.current.id;
+  const plan = useMemo(
+    () =>
+      draftPlan(mode === 'corrections' ? [] : (records?.items ?? []), draftId),
+    [mode, records, draftId],
+  );
   const formContainer = useRef<HTMLElement>(null);
   const [editingKey, setEditingKey] = useState(0);
   const posting = useRef(false);
@@ -1085,7 +1331,7 @@ export function PostingForm({
   useEffect(() => {
     if (!userId) return;
     let active = true;
-    void readDraft(userId, draftMode)
+    void readDraft(userId, draftMode, storedId)
       .then((value) => {
         if (!active || !value) return;
         writer.current = new DraftWriter(value);
@@ -1110,7 +1356,10 @@ export function PostingForm({
         );
       })
       .catch(() => {
-        if (active) setDraftStatus(storageFailure);
+        if (active) {
+          setUnavailable(true);
+          setDraftStatus(storageFailure);
+        }
       })
       .finally(() => {
         if (active) setReady(true);
@@ -1118,19 +1367,100 @@ export function PostingForm({
     return () => {
       active = false;
     };
-  }, [mode, draftMode, userId, setIntent]);
+  }, [mode, draftMode, userId, setIntent, storedId]);
+  function destination() {
+    if (!online || new URLSearchParams(route.search).has('draft'))
+      return '/drafts';
+    if (mode === 'packing') return '/product-batches';
+    if (mode === 'write-offs') {
+      const kind = new URLSearchParams(fields.current).get('batchKind');
+      if (kind === 'RAW') return '/raw-batches';
+      if (kind === 'PRODUCT') return '/product-batches';
+    }
+    return journalUrl[mode];
+  }
+  async function cancelEdit() {
+    if (!userId || closing.current) return;
+    if (changed.current) {
+      if (
+        !window.confirm(
+          draft
+            ? 'Отменить изменения? Сохранённый черновик останется.'
+            : 'Удалить введённые данные и закрыть форму?',
+        )
+      )
+        return;
+      closing.current = true;
+      ++lastSave.current;
+      try {
+        if (draft && !draft.pending)
+          await writer.current.save(
+            userId,
+            draftMode,
+            draft.fields,
+            draft.state,
+          );
+        else if (!draft) await writer.current.clear();
+      } catch (reason) {
+        closing.current = false;
+        setDraftStatus(
+          reason instanceof DraftConflict || reason instanceof DraftDependency
+            ? reason.message
+            : storageFailure,
+        );
+        return;
+      }
+    }
+    navigate(destination(), { replace: true });
+  }
   async function store(
     form?: HTMLFormElement,
     source: Draft['state'] | 'manual' = 'draft',
     pending?: Intent,
   ) {
     if (!userId) return true;
-    const request = ++lastSave.current;
     const manual = source === 'manual';
+    if (closing.current) return false;
+    if (form) fields.current = formFields(form);
+    if (
+      (manual || source === 'draft') &&
+      !draft &&
+      mode !== 'corrections' &&
+      !fields.current.some(
+        ([key, value]) =>
+          value.trim() &&
+          /^(material|supplier|batchNumber|batch|weight|ovenMaterial|ovenId|loadId|output|inputWeight|customer|sku|packs|product|reason|bad|waste)(-|$)/.test(
+            key,
+          ),
+      )
+    ) {
+      const version = ++lastSave.current;
+      try {
+        if (changed.current) await writer.current.clear();
+        if (version !== lastSave.current) return false;
+        changed.current = false;
+        if (
+          history.state?.key === route.key &&
+          history.state?.bobikDraft === writer.current.id
+        )
+          history.replaceState({ ...history.state, bobikDraft: undefined }, '');
+        setDraftStatus(manual ? 'Сначала заполните хотя бы одно поле.' : '');
+      } catch (reason) {
+        if (version === lastSave.current)
+          setDraftStatus(
+            reason instanceof DraftDependency || reason instanceof DraftConflict
+              ? reason.message
+              : storageFailure,
+          );
+      }
+      return false;
+    }
+    if (manual) closing.current = true;
+    if (source === 'draft') changed.current = true;
+    const request = ++lastSave.current;
     const state = manual ? 'draft' : source;
     if (manual) setDraftStatus(savingDraftLabel);
     try {
-      if (form) fields.current = formFields(form);
       const savedAt = await writer.current.save(
         userId,
         draftMode,
@@ -1138,23 +1468,51 @@ export function PostingForm({
         state,
         pending && { ...pending, uncertain: true },
       );
+      if (
+        mode !== 'corrections' &&
+        (history.state?.key ?? 'default') === route.key
+      ) {
+        history.replaceState(
+          { ...history.state, bobikDraft: writer.current.id },
+          '',
+        );
+      }
       if (request !== lastSave.current) return true;
+      if (manual && (history.state?.key ?? 'default') === route.key) {
+        context?.notifySaved(
+          draftUrl({ mode: draftMode, id: writer.current.id }),
+          destination(),
+        );
+        navigate(destination(), { replace: true });
+      }
       setDraftStatus(
         state === 'conflict'
           ? 'Требует исправления'
           : state === 'pending'
             ? 'Проверяем статус операции'
-            : { savedAt, manual },
+            : { savedAt },
       );
       return true;
     } catch (reason) {
+      if (manual) closing.current = false;
       if (request !== lastSave.current) return false;
       setDraftStatus(
-        reason instanceof DraftConflict ? reason.message : storageFailure,
+        reason instanceof DraftConflict || reason instanceof DraftDependency
+          ? 'Не сохранено. ' + reason.message
+          : storageFailure,
       );
       return false;
     }
   }
+  if (unavailable)
+    return (
+      <section className="panel">
+        <p role="alert">
+          Черновик недоступен. Возможно, он уже проведён или удалён.
+        </p>
+        <Link to="/drafts">К черновикам</Link>
+      </section>
+    );
   if (legacy && draft)
     return (
       <section className="panel">
@@ -1257,7 +1615,7 @@ export function PostingForm({
               (mode === 'shipments' &&
                 !new URLSearchParams(draft.fields).has('shipmentV12')))
           ) {
-            setIntent();
+            setIntent(undefined);
             setLegacy(true);
             await store(undefined, 'conflict');
             return;
@@ -1293,10 +1651,16 @@ export function PostingForm({
           return { ...balance, productName };
         }),
       });
-      setIntent();
+      setIntent(undefined);
+      window.dispatchEvent(new Event('stock-posted'));
       if (userId) {
         try {
-          await writer.current.clear();
+          await writer.current.clear(result.balances);
+          if ((history.state?.key ?? 'default') === route.key)
+            history.replaceState(
+              { ...history.state, bobikDraft: undefined },
+              '',
+            );
           setDraft(undefined);
           fields.current = [];
           setDraftStatus('');
@@ -1312,7 +1676,7 @@ export function PostingForm({
           reason.code ?? '',
         )
       ) {
-        setIntent();
+        setIntent(undefined);
         await store(undefined, 'conflict');
       }
       setError(message(reason));
@@ -1323,41 +1687,89 @@ export function PostingForm({
   }
   return (
     <div className="form-page">
-      {!posted && <SectionHeading title={title} note={note} />}
+      {!posted && (
+        <SectionHeading
+          title={title}
+          note={note}
+          action={
+            !intent && !!userId && mode !== 'corrections' ? (
+              <Link className="draft-shortcut" to="/drafts">
+                Черновики
+                {records?.items.length ? ' · ' + records.items.length : ''}
+              </Link>
+            ) : undefined
+          }
+        />
+      )}
+
       {posted && (
         <section className="panel result-panel" role="status">
-          <h1 tabIndex={-1} ref={success}>
+          <header className="result-header">
             <span className="result-icon">
               <Check size={22} strokeWidth={2.4} aria-hidden="true" />
             </span>
-            Операция проведена
-          </h1>
-          <h2>
-            {resultTitle}: {posted.number}
-          </h2>
+            <div>
+              <h1 tabIndex={-1} ref={success}>
+                Операция проведена
+              </h1>
+              <h2>
+                {resultTitle}: {posted.number}
+              </h2>
+            </div>
+          </header>
           {posted.balances.length > 0 && (
-            <ul className="result-balances" aria-label="Остатки после операции">
-              {posted.balances.map((balance) => (
-                <li key={balance.batchId}>
-                  {balance.productName && (
-                    <strong>{balance.productName}</strong>
-                  )}
-                  <span>
-                    {balance.packs !== undefined ? 'Арт. ' : ''}
-                    {balance.number}
-                  </span>
-                  <div className="result-quantity">
-                    Остаток
-                    {balance.packs !== undefined && (
-                      <strong>{balance.packs} пач.</strong>
-                    )}
-                    <strong>{kg(balance.quantity)}</strong>
-                  </div>
-                </li>
-              ))}
-            </ul>
+            <>
+              <h3>Остатки после операции</h3>
+              <ul
+                className="result-balances"
+                aria-label="Остатки после операции"
+              >
+                {posted.balances.map((balance) => (
+                  <li key={balance.batchId}>
+                    <div className="result-item">
+                      {balance.productName && (
+                        <strong>{balance.productName}</strong>
+                      )}
+                      <span>
+                        {balance.packs !== undefined ? 'Арт. ' : ''}
+                        {balance.number}
+                      </span>
+                    </div>
+                    <div
+                      className="result-quantity"
+                      data-empty={weightInGrams(balance.quantity) === 0n}
+                    >
+                      {balance.packs !== undefined && (
+                        <strong>{balance.packs} пач.</strong>
+                      )}
+                      <strong>{kg(balance.quantity)}</strong>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </>
           )}
           <ResultActions
+            following={
+              ready &&
+              online &&
+              !busy &&
+              draftStatus !== storageFailure &&
+              storedId
+                ? records?.items.find(
+                    (d) =>
+                      d.id !== draftId &&
+                      d.state === 'draft' &&
+                      filledDraft(d) &&
+                      !parents(d).length,
+                  )
+                : undefined
+            }
+            draftCount={
+              userId
+                ? (records?.items.filter((d) => d.id !== draftId).length ?? 0)
+                : 0
+            }
             mode={mode}
             posted={posted}
             ready={!busy && draftStatus !== storageFailure}
@@ -1376,6 +1788,7 @@ export function PostingForm({
           hidden={Boolean(intent)}
           key={editingKey}
           ref={formContainer}
+          inert={saving}
           onChange={(event) => {
             const target = event.target;
             if (target instanceof HTMLElement) {
@@ -1393,85 +1806,97 @@ export function PostingForm({
             if (form) requestAnimationFrame(() => void store(form));
           }}
         >
-          <DraftAccess.Provider value={userId && account ? account : null}>
-            <DraftInput.Provider value={draft?.fields ?? initialFields ?? []}>
-              <ActionForm
-                label={
-                  mode === 'drying'
-                    ? 'Проверить выгрузку'
-                    : mode === 'production'
-                      ? 'Проверить загрузку'
-                      : 'Проверить данные'
-                }
-                cancelTo={journalUrl[mode]}
-                extraAction={
-                  userId && (
-                    <button
-                      type="button"
-                      className="secondary save-draft"
-                      disabled={saving}
-                      aria-busy={saving}
-                      aria-live="polite"
-                      data-saved={justSaved || undefined}
-                      onClick={(event) =>
-                        void store(
-                          event.currentTarget.form ?? undefined,
-                          'manual',
-                        )
-                      }
-                    >
-                      {saving ? (
-                        savingDraftLabel
-                      ) : justSaved ? (
-                        <>
-                          <Check size={16} aria-hidden="true" />
-                          Сохранено
-                        </>
-                      ) : (
-                        'Сохранить черновик'
-                      )}
-                    </button>
-                  )
-                }
-                action={async (values) => {
-                  if (!online) {
-                    await store(
-                      formContainer.current?.querySelector('form') ?? undefined,
-                    );
-                    return;
+          <Plan.Provider value={plan}>
+            <DraftAccess.Provider value={userId && account ? account : null}>
+              <DraftInput.Provider value={draft?.fields ?? initialFields ?? []}>
+                <ActionForm
+                  hideSubmit={!online && !!userId}
+                  label={
+                    mode === 'drying'
+                      ? 'Проверить выгрузку'
+                      : mode === 'production'
+                        ? 'Проверить загрузку'
+                        : 'Проверить данные'
                   }
-                  const { body, summary, productNames } = await prepare(values);
-                  setError('');
-                  setIntent({
-                    key: crypto.randomUUID(),
-                    mode,
-                    body,
-                    summary,
-                    productNames,
-                    path:
-                      mode === 'corrections'
-                        ? location.pathname + location.search
-                        : undefined,
-                  });
-                }}
-              >
-                {mode === 'production' && (
-                  <input type="hidden" name="ovenV12" value="1" />
-                )}
-                {['write-offs', 'receipts'].includes(mode) && (
-                  <input type="hidden" name="stockV11" value="1" />
-                )}
-                {children}
-              </ActionForm>
-            </DraftInput.Provider>
-          </DraftAccess.Provider>
+                  cancelTo={journalUrl[mode]}
+                  onCancel={userId ? cancelEdit : undefined}
+                  extraAction={
+                    userId && (
+                      <button
+                        type="button"
+                        className={
+                          online ? 'secondary save-draft' : 'offline-save'
+                        }
+                        disabled={saving}
+                        aria-busy={saving}
+                        aria-live="polite"
+                        onClick={(event) =>
+                          void store(
+                            event.currentTarget.form ?? undefined,
+                            'manual',
+                          )
+                        }
+                      >
+                        {saving ? savingDraftLabel : 'Сохранить черновик'}
+                      </button>
+                    )
+                  }
+                  action={async (values) => {
+                    if (closing.current) return;
+                    fields.current = [...values].map(([key, v]) => [
+                      key,
+                      String(v),
+                    ]);
+                    if (!online) {
+                      await store(undefined, 'manual');
+                      return;
+                    }
+                    if (mode !== 'corrections' && userId) {
+                      if (
+                        [...consumption(mode, fields.current).keys()].some(
+                          local,
+                        )
+                      )
+                        throw Error(
+                          'Сначала проведите исходный документ в разделе «Черновики».',
+                        );
+                    }
+                    if (mode === 'shipments' || mode === 'pack-write-offs')
+                      await checkPackedSources(values);
+                    const { body, summary, productNames } =
+                      await prepare(values);
+                    setError('');
+                    setIntent({
+                      key: crypto.randomUUID(),
+                      mode,
+                      body,
+                      summary,
+                      productNames,
+                      path:
+                        mode === 'corrections'
+                          ? location.pathname + location.search
+                          : undefined,
+                    });
+                  }}
+                >
+                  {mode === 'production' && (
+                    <input type="hidden" name="ovenV12" value="1" />
+                  )}
+                  {['write-offs', 'receipts'].includes(mode) && (
+                    <input type="hidden" name="stockV11" value="1" />
+                  )}
+                  {children}
+                </ActionForm>
+              </DraftInput.Provider>
+            </DraftAccess.Provider>
+          </Plan.Provider>
         </section>
       )}
       {typeof draftStatus === 'object' ? (
         <p className="draft-saved" role="status">
           <Check size={16} aria-hidden="true" />
           <span>
-            Черновик сохранён в{' '}
+            Автосохранено в{' '}
             <time dateTime={new Date(draftStatus.savedAt).toISOString()}>
               {draftTime.format(draftStatus.savedAt)}
             </time>
@@ -1513,7 +1938,7 @@ export function PostingForm({
           </p>
         )}
       {intent && (
-        <section className="panel">
+        <section className="panel review-panel">
           <h2 ref={confirmation} tabIndex={-1}>
             {intent.uncertain
               ? 'Проверяем статус операции'
@@ -1560,7 +1985,10 @@ export function PostingForm({
                   : confirmLabel}
             </button>
             {!intent.uncertain && (
-              <button className="secondary" onClick={() => setIntent()}>
+              <button
+                className="secondary"
+                onClick={() => setIntent(undefined)}
+              >
                 Исправить данные
               </button>
             )}
@@ -1666,7 +2094,7 @@ export function RawSelection({
   useEffect(() => {
     setError('');
     setDetail(undefined);
-    if (!id || !online || !material) return;
+    if (!id || !online || !material || local(id)) return;
     let active = true;
     void api<{ items: Batch[] }>(
       '/batches?kind=RAW&batchId=' +
@@ -1713,7 +2141,11 @@ export function RawSelection({
         <DraftInput.Provider value={changed ? [] : fields}>
           <Picker
             key={material}
-            path={'/batches?kind=RAW&available=true&materialId=' + material}
+            path={rawPath(material)}
+            metadata={(b: Batch) => ({
+              number: b.number,
+              quantity: b.quantity,
+            })}
             label="Партия сырья"
             name={'batch' + suffix}
             title={batchTitle}
@@ -1723,7 +2155,7 @@ export function RawSelection({
         </DraftInput.Provider>
       )}
       {error && <p role="alert">{error}</p>}
-      {id && material && online && !batch && !error && (
+      {id && !local(id) && material && online && !batch && !error && (
         <p role="status">Проверяем остаток…</p>
       )}
       {batch && (

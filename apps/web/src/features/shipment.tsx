@@ -6,6 +6,7 @@ import {
   packingGrams,
 } from '@bobik/shared/weight';
 import { api, type Entry } from '../lib/api';
+import { local } from '../lib/draft-plan';
 import { DraftAccess, DraftInput } from '../lib/drafts';
 import { Picker, directoryTitle, type Batch } from './inventory';
 import { field, message, RequiredField } from './access/forms';
@@ -48,7 +49,8 @@ type Check = {
     packs: number;
   }[];
 };
-const skuPath = (id: string) => '/skus?productTypeId=' + id;
+const skuPath = (id: string) =>
+  '/skus?productTypeId=' + (local(id) ? id.split(':').at(-1) : id);
 const products = '/batches?kind=PRODUCT&available=true';
 export const mass = (grams: bigint) =>
   kg(
@@ -125,7 +127,13 @@ export function ProductLines({
   }, [rows]);
   useEffect(() => {
     if (!online) return;
-    const selected = draftRows.current.filter((r) => r.sku);
+    const selected = draftRows.current.filter(
+      (r) =>
+        r.sku &&
+        !local(r.sku) &&
+        !local(r.product) &&
+        !r.version.startsWith('packing:'),
+    );
     if (!selected.length) return;
     let active = true;
     const ids = [...new Set(selected.map((r) => r.sku))].join(',');

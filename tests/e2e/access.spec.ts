@@ -337,6 +337,7 @@ test('принимает сырьё, проводит выпуск и восст
   await expect(page.getByText('Усушка 1,877 кг')).toBeVisible();
   await saveDraft(page);
   await page.context().setOffline(false);
+  await page.locator('.draft-toast a').click();
   await page.reload();
   await expect(page.getByLabel('Вес продукции после сушки, кг')).toHaveValue(
     '0,125',
@@ -444,7 +445,15 @@ test('отгружает две фасовки, списывает, показы
   let batches = 0;
   page.on('request', (request) => {
     const url = new URL(request.url());
-    if (url.pathname === '/api/v1/packed-stock') batches++;
+    // Ignore the independent background refresh of offline choices.
+    if (
+      url.pathname === '/api/v1/packed-stock' &&
+      !(
+        url.searchParams.get('pageSize') === '100' &&
+        url.searchParams.has('page')
+      )
+    )
+      batches++;
   });
   await page.getByRole('link', { name: 'Новая отгрузка' }).click();
   await page
@@ -923,19 +932,18 @@ test('черновик переживает потерю API и перезагр
   ).toBeVisible();
   await page.getByLabel('Номер партии').fill('С-310');
   await page.getByLabel('Вес сырья, кг').fill('7,321');
+  await expect(page.locator('.draft-saved time')).toBeVisible();
   await saveDraft(page);
+  await page.locator('.draft-toast a').click();
   const savedTime = await page
     .locator('.draft-saved time')
     .getAttribute('datetime');
   expect(savedTime).toBeTruthy();
-  await expect(
-    page.getByRole('button', { name: 'Сохранить черновик', exact: true }),
-  ).toBeEnabled();
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Вход' })).toBeVisible();
   await expect(page.getByLabel('Вес сырья, кг')).toHaveCount(0);
   await context.setOffline(false);
-  await page.goto('/raw-batches/new');
+  await openDraft(page, 'Приём сырья');
   await expect(page.getByLabel('Вес сырья, кг')).toHaveValue('7,321');
   await expect(page.locator('.draft-saved time')).toHaveAttribute(
     'datetime',
@@ -970,12 +978,24 @@ test('не перезаписывает чужую редакцию и синх�
 }) => {
   await loginForDraft(page);
   const other = await context.newPage();
-  await other.goto('/raw-batches/new');
-  await expect(other.getByLabel('Вес сырья, кг')).toBeVisible();
+  await page.getByRole('button', { name: 'Сохранить черновик' }).click();
+  await expect(page.getByText(/Сначала заполните/)).toBeVisible();
+  await page.getByLabel('Вес сырья, кг').fill('1');
+  await saveDraft(page);
+  await expect(page).toHaveURL(/\/raw-batches$/);
+  await page.locator('.draft-toast a').click();
+  await page.getByLabel('Вес сырья, кг').fill('2');
+  page.once('dialog', (d) => d.accept());
+  await page.getByRole('button', { name: 'Отмена', exact: true }).click();
+  await expect(page.locator('.draft-list li')).toHaveCount(1);
+  await openDraft(page, 'Приём сырья');
+  await expect(page.getByLabel('Вес сырья, кг')).toHaveValue('1');
+  await saveDraft(page);
+  await page.locator('.draft-toast a').click();
+  await openDraft(other, 'Приём сырья');
+  await expect(other.getByLabel('Вес сырья, кг')).toHaveValue('1');
   await page.getByLabel('Вес сырья, кг').fill('1,234');
-  await expect(
-    page.getByText(/^Черновик сохранён в \d{2}:\d{2}$/),
-  ).toBeVisible();
+  await expect(page.getByText(/^Автосохранено в \d{2}:\d{2}$/)).toBeVisible();
   await other.getByLabel('Вес сырья, кг').fill('2,345');
   await expect(other.getByText(/изменён в другой вкладке/)).toBeVisible();
   await other.getByRole('button', { name: 'Сохранить черновик' }).click();
@@ -991,16 +1011,23 @@ test('не перезаписывает чужую редакцию и синх�
   await page.getByRole('button', { name: 'Выйти' }).click();
   await expect(other.getByRole('heading', { name: 'Вход' })).toBeVisible();
 });
+async function openDraft(page: Page, title: string) {
+  await page.goto('/drafts');
+  await page
+    .locator('.draft-list li')
+    .filter({ has: page.getByText(title, { exact: true }) })
+    .first()
+    .getByRole('link', { name: 'Открыть' })
+    .click();
+}
 async function saveDraft(page: Page) {
   await page
     .getByRole('button', { name: 'Сохранить черновик', exact: true })
     .click();
+  await expect(page.locator('.draft-toast')).toContainText('Черновик сохранён');
   await expect(
-    page.getByRole('button', { name: 'Сохранено', exact: true }),
-  ).toBeVisible();
-  await expect(
-    page.getByText(/^Черновик сохранён в \d{2}:\d{2}$/),
-  ).toBeVisible();
+    page.getByRole('button', { name: 'Сохранить черновик' }),
+  ).toHaveCount(0);
 }
 async function loginForDraft(page: Page) {
   await page.goto('/login');
@@ -1089,7 +1116,7 @@ test('статус доставки и восстановление чернов
   await page.getByLabel('Количество пачек 1').fill('2');
   await saveDraft(page);
   await context.setOffline(false);
-  await page.goto('/shipments/new');
+  await openDraft(page, 'Отгрузка');
   await expect(sku).toHaveValue(id!);
   await expect(page.getByText('Итого 0,1 кг')).toBeVisible();
   await page.getByRole('button', { name: 'Проверить данные' }).click();
@@ -1134,7 +1161,7 @@ test('статус доставки и восстановление чернов
         };
       }),
   );
-  await page.goto('/shipments/new');
+  await openDraft(page, 'Отгрузка');
   await expect(
     page.getByRole('heading', { name: 'Черновик прежней версии' }),
   ).toBeVisible();
@@ -1298,7 +1325,7 @@ test('поиск партии и восстановление черновико
       await page.getByLabel('Причина', { exact: true }).fill('Проверка');
     await saveDraft(page);
     await context.setOffline(false);
-    await page.goto(path);
+    await openDraft(page, run ? 'Загрузка в печь' : 'Списание');
     await expect(picker).toHaveValue(id!);
     await expect(weight).toHaveValue('1,011');
     if (!run)
@@ -1439,7 +1466,7 @@ test('Фасовка нескольких товаров, офлайн-черн�
     data: skuData(100),
   });
   expect(updated.ok()).toBeTruthy();
-  await page.goto('/packing/new');
+  await openDraft(page, 'Фасовка');
   await expect(page.getByLabel('Годных пачек 2')).toHaveValue('100');
   await expect(page.getByLabel('Причина брака')).toHaveValue('Крошка');
   await expect(
@@ -1548,6 +1575,7 @@ test('Фасовка нескольких товаров, офлайн-черн�
   await page.context().setOffline(true);
   await saveDraft(page);
   await page.context().setOffline(false);
+  await page.locator('.draft-toast a').click();
   await page.reload();
   await expect(page.getByLabel('Причина корректировки')).toHaveValue(
     'Уточнение заказа',
@@ -1658,6 +1686,7 @@ test('сушка без привязки предлагает варианты, 
     await line.getByLabel('Вес загрузки, кг').fill(index === 0 ? '2' : '1');
   }
   await saveDraft(page);
+  await page.locator('.draft-toast a').click();
   await page.reload();
   await expect(page.getByLabel('Вес загрузки, кг').nth(1)).toHaveValue('1');
   expect(
@@ -1715,6 +1744,7 @@ test('сушка без привязки предлагает варианты, 
   await page.getByRole('button', { name: two.name }).click();
   await expect(picker).toHaveValue(two.id);
   await saveDraft(page);
+  await page.locator('.draft-toast a').click();
   await page.reload();
   await expect(picker).toHaveValue(two.id);
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -1740,4 +1770,195 @@ test('сушка без привязки предлагает варианты, 
     '',
   );
   await expect(page.getByLabel('Вес продукции после сушки, кг')).toHaveCount(0);
+});
+
+test('офлайн-цепочка от приёмки через две выгрузки до отгрузки проводится только вручную', async ({
+  page,
+  context,
+}) => {
+  test.setTimeout(60000);
+  await page.setViewportSize({ width: 360, height: 800 });
+  const sync = page.waitForResponse(
+    (r) => r.url().includes('/skus?pageSize=100&page=1') && r.ok(),
+  );
+  await loginForDraft(page);
+  await sync;
+  const choose = async (name: string, label: string) =>
+    page.getByRole('combobox', { name, exact: true }).selectOption({ label });
+  const localChoice = async (name: string) => {
+    const picker = page.getByRole('combobox', { name, exact: true });
+    const option = picker.locator('option[value^="local:"]').first();
+    await picker.selectOption((await option.getAttribute('value'))!);
+  };
+  let writes = 0;
+  page.on('request', (r) => {
+    if (
+      r.method() === 'POST' &&
+      /\/(receipts|oven-loads|drying|packing|shipments)$/.test(r.url())
+    )
+      writes++;
+  });
+  await context.setOffline(true);
+  await expect(
+    page.getByText(/Проведение доступно после восстановления/),
+  ).toBeVisible();
+  await choose('Вид сырья', 'Тестовое сырьё');
+  await choose('Поставщик', 'Тестовый поставщик');
+  await page.getByLabel('Номер партии').fill('Цепочка-001');
+  await page.getByLabel('Вес сырья, кг').fill('5');
+  await saveDraft(page);
+  const create = async (title: string) => {
+    await expect(page).toHaveURL(/\/drafts$/);
+    await page.getByText('Создать черновик', { exact: true }).click();
+    await page
+      .locator('.draft-create')
+      .getByRole('link', { name: title, exact: true })
+      .click();
+  };
+  await create('Отправить в печь');
+  await choose('Вид сырья', 'Тестовое сырьё');
+  await localChoice('Партия сырья');
+  await page.getByLabel('Вес загрузки, кг').fill('4');
+  await saveDraft(page);
+  await create('Выгрузить из печи');
+  for (const value of ['1', '0,5']) {
+    await choose('Вид сырья', 'Тестовое сырьё');
+    await localChoice('Партия в печи');
+    await choose('Сушёная продукция', 'Тестовая продукция');
+    if (value === '1') {
+      await page.getByRole('radio', { name: 'Часть' }).check();
+      await page.getByLabel('Вес этой части до сушки, кг').fill('2,5');
+    } else await expect(page.locator('.oven-source')).toContainText('1,5 кг');
+    await page.getByLabel('Вес продукции после сушки, кг').fill(value);
+    await saveDraft(page);
+    if (value === '1') await create('Выгрузить из печи');
+  }
+  await create('Фасовка');
+  await localChoice('Сушёная продукция 1');
+  const pack = page.getByRole('combobox', { name: 'Товар 1', exact: true });
+  await pack.selectOption(
+    (await pack.getByRole('option', { name: /0050 ·/ }).getAttribute('value'))!,
+  );
+  await page.getByLabel('Годных пачек 1').fill('5');
+  await saveDraft(page);
+  await create('Отгрузка');
+  await choose('Покупатель', 'Тестовый получатель');
+  await localChoice('Товар 1');
+  await page.getByLabel('Количество пачек 1').fill('3');
+  await saveDraft(page);
+  await expect(page).toHaveURL(/\/drafts$/);
+  const items = page.locator('.draft-list li');
+  await expect(items).toHaveCount(6);
+  await expect(items.first().getByText('Удалить')).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
+    360,
+  );
+  await context.setOffline(false);
+  await expect(page.getByText(/Проведение вручную/)).toBeVisible();
+  expect(writes).toBe(0);
+  for (let i = 0; i < 6; i++) {
+    if (i !== 1)
+      await items.first().getByRole('link', { name: 'Открыть' }).click();
+    await page
+      .getByRole('button', { name: /^Проверить (данные|загрузку|выгрузку)$/ })
+      .click();
+    await page
+      .getByRole('button', {
+        name:
+          i === 4
+            ? 'Провести фасовку'
+            : i === 2 || i === 3
+              ? 'Подтвердить выгрузку'
+              : 'Провести',
+        exact: true,
+      })
+      .click();
+    await expect(
+      page.getByRole('heading', { name: 'Операция проведена' }),
+    ).toBeVisible();
+    await expect(page.locator('.result-actions a').first()).toBeVisible();
+    if (i === 0) {
+      await page.getByRole('link', { name: 'Следующий черновик' }).click();
+      await expect(page.getByLabel('Вес загрузки, кг')).toHaveValue('4');
+      expect(writes).toBe(1);
+    } else {
+      await page.goto('/drafts');
+      await expect(items).toHaveCount(5 - i);
+    }
+  }
+  expect(writes).toBe(6);
+});
+
+test('сохранённая загрузка доступна без связи, расход сотрудника не теряет черновик', async ({
+  page,
+  context,
+}) => {
+  test.setTimeout(60000);
+  await loginForDraft(page);
+  const { post, entry } = await workflowApi(page);
+  const raw = await post('receipts', {
+    batchNumber: 'Две смены-' + randomUUID(),
+    weight: '5',
+    supplierId: await entry('suppliers', 'Тестовый поставщик'),
+    materialTypeId: await entry('material-types', 'Тестовое сырьё'),
+  });
+  const loaded = await post('oven-loads', {
+    batchId: raw.balances[0].batchId,
+    weight: '5',
+  });
+  const ovenId = loaded.balances[1].batchId;
+  const productTypeId = await entry('product-types', 'Тестовая продукция');
+  const sync = page.waitForResponse(
+    (r) => r.url().includes('/skus?pageSize=100&page=1') && r.ok(),
+  );
+  await page.goto('/production/finish');
+  await sync;
+  await context.setOffline(true);
+  await expect(page.getByText(/Неактуальные данные/).first()).toBeVisible();
+  const choose = async (name: string, value: string) =>
+    page.getByRole('combobox', { name, exact: true }).selectOption(value);
+  await page
+    .getByRole('combobox', { name: 'Вид сырья' })
+    .selectOption({ label: 'Тестовое сырьё' });
+  await choose('Партия в печи', ovenId);
+  await choose('Сушёная продукция', productTypeId);
+  await page.getByRole('radio', { name: 'Часть' }).check();
+  await page.getByLabel('Вес этой части до сушки, кг').fill('3');
+  await page.getByLabel('Вес продукции после сушки, кг').fill('0,75');
+  await saveDraft(page);
+  await page.getByText('Создать черновик', { exact: true }).click();
+  await page
+    .locator('.draft-create')
+    .getByRole('link', { name: 'Выгрузить из печи' })
+    .click();
+  await page
+    .getByRole('combobox', { name: 'Вид сырья' })
+    .selectOption({ label: 'Тестовое сырьё' });
+  await choose('Партия в печи', ovenId);
+  await expect(page.locator('.oven-source')).toContainText('2 кг');
+  await choose('Сушёная продукция', productTypeId);
+  await page.getByLabel('Вес продукции после сушки, кг').fill('0,55');
+  await saveDraft(page);
+  await expect(page).toHaveURL(/\/drafts$/);
+  const rows = page.locator('.draft-list li');
+  await expect(rows).toHaveCount(2);
+  page.once('dialog', (d) => d.accept());
+  await rows.last().getByRole('button', { name: 'Удалить' }).click();
+  await expect(rows).toHaveCount(1);
+  await context.setOffline(false);
+  await expect(page.getByText(/Проведение вручную/)).toBeVisible();
+  await post('drying', {
+    ovenId,
+    productTypeId,
+    inputWeight: '4',
+    weight: '1',
+  });
+  await rows.first().getByRole('link', { name: 'Открыть' }).click();
+  await page.getByRole('button', { name: 'Проверить выгрузку' }).click();
+  await expect(page.getByText(/В печи доступно 1 кг/)).toBeVisible();
+  await expect(page.getByLabel('Вес продукции после сушки, кг')).toHaveValue(
+    '0,75',
+  );
+  await page.reload();
+  await expect(page.getByLabel('Вес этой части до сушки, кг')).toHaveValue('3');
 });

@@ -23,6 +23,8 @@ import {
   permissions,
   SectionHeading,
 } from './components/workspace';
+import { DraftList } from './features/draft-list';
+import { refreshChoices } from './lib/offline-choices';
 import { Dashboard } from './features/dashboard';
 import {
   clearDrafts,
@@ -218,6 +220,57 @@ function App() {
     account.roles.includes(selected.role)
       ? selected.role
       : defaultRole(account?.roles ?? []);
+  const currentUser = account?.id;
+  const canSync =
+    !!currentUser &&
+    !account?.mustChangePassword &&
+    sessionChecked &&
+    network &&
+    (canPost || canShip);
+  useEffect(() => {
+    if (!currentUser || !canSync) return;
+    const controller = new AbortController();
+    let timer: number | undefined;
+    let queued = false,
+      loading = false;
+    async function refresh(stockOnly: boolean) {
+      if (loading) {
+        queued = true;
+        return;
+      }
+      loading = true;
+      try {
+        await refreshChoices(
+          currentUser!,
+          canPost,
+          canShip,
+          controller.signal,
+          stockOnly,
+        );
+      } catch {
+        if (!controller.signal.aborted)
+          setDraftWarning('Не все варианты для работы без связи обновлены.');
+      } finally {
+        loading = false;
+        if (queued && !controller.signal.aborted) {
+          queued = false;
+          posted();
+        }
+      }
+    }
+    function posted() {
+      clearTimeout(timer);
+      timer = window.setTimeout(() => void refresh(true), 600);
+    }
+    const initial = setTimeout(() => void refresh(false), 400);
+    window.addEventListener('stock-posted', posted);
+    return () => {
+      window.removeEventListener('stock-posted', posted);
+      clearTimeout(initial);
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [currentUser, canSync, canPost, canShip]);
   const profile = (
     <div
       className={account?.mustChangePassword ? 'auth-panel panel' : 'form-page'}
@@ -263,9 +316,12 @@ function App() {
             if (account) {
               let warning = '';
               try {
-                if (await countDrafts(account.id))
+                const count = await countDrafts(account.id);
+                if (count)
                   warning =
-                    'На устройстве есть черновики. При выходе они будут удалены. Выйти?';
+                    'Черновиков на устройстве: ' +
+                    count +
+                    '. При выходе они будут удалены. Выйти и удалить черновики?';
               } catch {
                 warning =
                   'Не удалось проверить черновики на устройстве. Выйти?';
@@ -389,6 +445,7 @@ function App() {
           </Routes>
         ) : !network &&
           !(admin && location.pathname === '/admin/corrections/new') &&
+          location.pathname !== '/drafts' &&
           !draftPaths.some(([path]) => path === location.pathname) ? (
           <section className="panel stack">
             <SectionHeading
@@ -399,6 +456,11 @@ function App() {
                   : 'На этом устройстве доступны черновики. Остатки и журнал обновятся после подключения.'
               }
             />
+            {role !== 'M' && (
+              <Link to="/drafts" className="button">
+                Открыть черновики
+              </Link>
+            )}
             {draftPaths.map(([path, title]) => (
               <Link className="button secondary" key={path} to={path!}>
                 {title}
@@ -427,6 +489,7 @@ function App() {
           </Suspense>
         ) : (
           <Routes>
+            <Route path="/drafts" element={<DraftList paths={draftPaths} />} />
             <Route path="/" element={<Dashboard key={role} role={role} />} />
             <Route
               path="/login"
