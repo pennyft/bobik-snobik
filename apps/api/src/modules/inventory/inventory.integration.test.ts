@@ -682,6 +682,47 @@ it('сохраняет итоги получателя после переиме
   expect(result.rows[0].cells).toContain('Отгружено');
   expect(result.columns).toContain('Доставка');
 });
+it('рабочий склад показывает доступную часть отдельно от печи и сохраняет историю', async () => {
+  await createPair();
+  const batchNumber = 'QA-' + materialId.slice(0, 8);
+  const id = (
+    await posted(
+      await post('/receipts', producer, { ...receipt('500'), batchNumber }),
+    )
+  ).balances[0]!.batchId;
+  const groups = async (history = false) =>
+    (
+      await route(
+        'GET',
+        '/raw-stock?search=' + batchNumber + '&includeZero=' + history,
+        producer,
+      )
+    ).json();
+  const rows = async () =>
+    (
+      await route(
+        'GET',
+        '/batches?kind=RAW&available=true&materialId=' + materialId,
+        producer,
+      )
+    ).json();
+  await loadOven(id, '200');
+  expect((await groups()).items).toMatchObject([
+    { quantity: '300.000', count: 1 },
+  ]);
+  expect((await rows()).items).toMatchObject([
+    { id, inOven: true, quantity: '300.000' },
+  ]);
+  await loadOven(id, '300');
+  expect((await groups()).total).toBe(0);
+  expect((await rows()).total).toBe(0);
+  expect((await groups(true)).items).toMatchObject([
+    { quantity: '0.000', count: 1 },
+  ]);
+  expect(
+    (await route('GET', '/oven-loads?batchId=' + id, producer)).json(),
+  ).toMatchObject({ total: 2, weight: '500.000' });
+});
 it('308: два поступления вымени, два выпуска, списание из общего остатка и история', async () => {
   await createPair();
   await db.materialType.update({
@@ -1146,6 +1187,25 @@ it('Фасовка: контрольный цикл 500 → 400 → 150, две 
     name: 'Потеря при сушке',
     weight: '250.000',
   });
+  expect(sections[1].dryingMetrics).toMatchObject([
+    { value: '2.67' },
+    { value: '62.50' },
+  ]);
+  for (const [drying, name] of [
+    ['coefficient', 'Коэффициент усушки'],
+    ['percent', 'Потеря при сушке, %'],
+  ] as const) {
+    const selected = (
+      await route(
+        'GET',
+        '/reports/combined?' + query + '&drying=' + drying,
+        admin,
+      )
+    ).json().sections[1];
+    expect(selected.dryingMetrics).toMatchObject([{ name }]);
+    expect(selected.columns.at(-1)).toBe(name);
+    expect(selected.columns).toHaveLength(11);
+  }
   expect(sections[2].metrics.map((x: { weight: string }) => x.weight)).toEqual([
     '70.000',
     '0.000',
@@ -1182,6 +1242,25 @@ it('Фасовка: контрольный цикл 500 → 400 → 150, две 
     }
     await book.xlsx.load(new Uint8Array(res.rawPayload).buffer);
     expect(book.worksheets).toHaveLength(7);
+    const productionSheet = book.getWorksheet('Производство')!;
+    expect(productionSheet.getCell('K3').value).toBe('Коэффициент усушки');
+    expect(productionSheet.getCell('L3').value).toBe('Потеря при сушке, %');
+    expect(productionSheet.getColumn(1).values).toContain(
+      'Усушка по продукции',
+    );
+    expect(productionSheet.getColumn(5).values).toContain(2.67);
+    expect(productionSheet.getColumn(6).values).toContain(0.625);
+    const summaryValues = book.getWorksheet('Сводка')!.getColumn(5).values;
+    expect(summaryValues).toContain(2.67);
+    expect(summaryValues).toContain(0.625);
+    const outputRows = productionSheet
+      .getRows(4, sections[1].total)!
+      .filter((row) => row.getCell('I').value !== null);
+    expect(outputRows.length).toBeGreaterThan(0);
+    for (const row of outputRows) {
+      expect(typeof row.getCell('K').value).toBe('number');
+      expect(row.getCell('L').numFmt).toBe('0.00%');
+    }
     const packed = book.getWorksheet('Фасовка')!;
     expect(packed.getCell('F4').value).toMatch(/^000/);
     for (const col of ['G', 'H', 'I', 'J', 'K', 'L', 'M'])
@@ -1461,6 +1540,57 @@ it('V1.2: независимые загрузки и откат завершен
   expect(await stock(productId)).toBe('2.002');
   expect(await stock(raw.batchId)).toBe('0.000');
 });
+it('Усушка по двум товарам одной загрузки не смешивает выход и потери', async () => {
+  await createPair();
+  const batchId = (
+    await posted(await post('/receipts', producer, receipt('300')))
+  ).balances[0]!.batchId;
+  const ovenId = (await loadOven(batchId, '300')).balances[1]!.batchId;
+  const name = tag + randomUUID();
+  const second = await db.productType.create({
+    data: { name, nameNormalized: name },
+  });
+  products.push(second.id);
+  for (const [productTypeId, inputWeight, weight] of [
+    [productId, '200', '50'],
+    [second.id, '100', '50'],
+  ] as const)
+    await posted(
+      await post('/drying', producer, {
+        ovenId,
+        productTypeId,
+        inputWeight,
+        weight,
+      }),
+    );
+  const query =
+    '/reports/combined?dateFrom=' +
+    day(-1) +
+    '&dateTo=' +
+    day(0) +
+    '&sections=production&batchId=' +
+    batchId;
+  const report = (await route('GET', query, admin)).json().sections[0];
+  expect(report.dryingByProduct).toHaveLength(2);
+  expect(report.dryingByProduct).toContainEqual(
+    expect.objectContaining({
+      id: productId,
+      values: ['4.00', '75.00'],
+      loss: '150.000',
+    }),
+  );
+  expect(report.dryingByProduct).toContainEqual(
+    expect.objectContaining({
+      id: second.id,
+      values: ['2.00', '50.00'],
+      loss: '50.000',
+    }),
+  );
+  expect(report.dryingMetrics).toMatchObject([
+    { value: '3.00' },
+    { value: '66.67' },
+  ]);
+});
 it('Частичная выгрузка №3: остатки, повтор, отчёт, исправление и отмена', async () => {
   await createPair();
   const batchId = (
@@ -1513,6 +1643,19 @@ it('Частичная выгрузка №3: остатки, повтор, от
     ).json().sections;
   const key = randomUUID();
   const first = await posted(await issue('100', '25', key));
+  expect((await reports())[1].dryingByProduct).toMatchObject([
+    {
+      id: productId,
+      input: '100.000',
+      output: '25.000',
+      loss: '75.000',
+      values: ['4.00', '75.00'],
+    },
+  ]);
+  expect((await reports())[1].dryingMetrics).toMatchObject([
+    { value: '4.00' },
+    { value: '75.00' },
+  ]);
   expect(await posted(await issue('100.000', '25', key))).toEqual(first);
   expect((await issue('101', '25', key)).statusCode).toBe(409);
   expect((await issue('0', '1')).statusCode).toBe(400);
@@ -1539,6 +1682,10 @@ it('Частичная выгрузка №3: остатки, повтор, от
   expect(await balances()).toEqual(['200.000', '50.000', '65.000']);
   const last = await posted(await issue('50', '13'));
   expect(await balances()).toEqual(['200.000', '0.000', '78.000']);
+  expect((await reports())[1].dryingMetrics).toMatchObject([
+    { value: '3.85' },
+    { value: '74.00' },
+  ]);
   expect(await list()).toMatchObject({ total: 0, weight: '0.000' });
   expect((await reports())[1].metrics).toMatchObject([
     { weight: '300.000' },
@@ -1554,6 +1701,11 @@ it('Частичная выгрузка №3: остатки, повтор, от
   expect(await balances()).toEqual(['200.000', '0.001', '78.000']);
   await amend(changed.replacementOperationId);
   expect(await balances()).toEqual(['200.000', '50.000', '65.000']);
+  expect((await reports())[1].total).toBe(4);
+  expect((await reports())[1].dryingMetrics).toMatchObject([
+    { value: '3.85' },
+    { value: '74.00' },
+  ]);
   expect((await reports())[1].metrics).toMatchObject([
     { weight: '250.000' },
     { weight: '65.000' },

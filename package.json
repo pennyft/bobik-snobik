@@ -8,7 +8,7 @@
     "dev": "pnpm --filter @bobik/shared build && pnpm -r --parallel dev",
     "build": "pnpm -r build",
     "typecheck": "pnpm --filter @bobik/shared build && pnpm -r typecheck",
-    "test": "pnpm --filter @bobik/shared build && pnpm -r test && node --test tests/domain/ledger.test.mjs",
+    "test": "pnpm --filter @bobik/shared build && pnpm -r test && node --test tests/domain/ledger.test.mjs infra/backup/telegram.test.mjs",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "lint": "eslint .",

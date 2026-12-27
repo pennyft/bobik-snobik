@@ -308,8 +308,37 @@ test('принимает сырьё, проводит выпуск и восст
   await expect(receipt).toBeVisible();
   const rawNumber = (await receipt.innerText()).split(': ')[1]!;
   await page.getByRole('link', { name: 'Сырое', exact: true }).click();
-  await page.locator('summary').filter({ hasText: 'Тестовое сырьё' }).click();
-  await page.getByRole('link', { name: new RegExp(rawNumber) }).click();
+  const rawSearch = page.getByPlaceholder('Сырьё или номер партии');
+  await rawSearch.fill(rawNumber);
+  const groupSummary = page
+    .locator('summary')
+    .filter({ hasText: 'Тестовое сырьё' });
+  await groupSummary.click();
+  const rawRow = page.getByRole('row').filter({ hasText: rawNumber });
+  const more = rawRow.getByRole('link', { name: 'Подробнее' });
+  await expect(more).toBeVisible();
+  const actions = rawRow.locator('.batch-actions a');
+  const [left, right] = await actions.evaluateAll((links) =>
+    links.map((link) => link.getBoundingClientRect().toJSON()),
+  );
+  expect(right.left - left.right).toBeGreaterThanOrEqual(8);
+  expect(left.height).toBeGreaterThanOrEqual(44);
+  await page.setViewportSize({ width: 360, height: 460 });
+  const offset = await page.evaluate(() => {
+    window.scrollTo(0, 130);
+    return window.scrollY;
+  });
+  expect(offset).toBeGreaterThan(0);
+  await more.click();
+  await page.getByRole('link', { name: 'К партиям сырья' }).click();
+  await expect(rawSearch).toHaveValue(rawNumber);
+  await expect(more).toBeVisible();
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(offset);
+  await page.setViewportSize({ width: 360, height: 800 });
+  await more.click();
+  await page.locator('.mobile-back').click();
+  await expect(more).toBeVisible();
+  await more.click();
   await expect(
     page.locator('.batch-summary').getByText('5,003 кг', { exact: true }),
   ).toBeVisible();
@@ -335,6 +364,9 @@ test('принимает сырьё, проводит выпуск и восст
   await page.context().setOffline(true);
   await page.getByLabel('Вес продукции после сушки, кг').fill('0,125');
   await expect(page.getByText('Усушка 1,877 кг')).toBeVisible();
+  await expect(
+    page.getByText(/Коэффициент 16,02× · Потеря 93,76%/),
+  ).toBeVisible();
   await saveDraft(page);
   await page.context().setOffline(false);
   await page.locator('.draft-toast a').click();
@@ -365,11 +397,14 @@ test('принимает сырьё, проводит выпуск и восст
     .getByRole('button', { name: 'Подтвердить выгрузку', exact: true })
     .click();
   await expect(
-    page.getByRole('heading', { name: 'Проверяем статус операции' }),
+    page.getByRole('heading', { name: 'Статус операции неизвестен' }),
   ).toBeVisible();
   await page.getByRole('button', { name: 'Проверить результат' }).click();
   const finished = page.getByRole('heading', { name: /^Выпуск: Г-/ });
   await expect(finished).toBeVisible();
+  await expect(page.locator('.result-panel')).toContainText(
+    'Коэффициент 16,02× · Потеря 93,76%',
+  );
 
   await expect(resultBalance(page, 'В печи · ' + rawNumber)).toContainText(
     '0 кг',
@@ -379,7 +414,14 @@ test('принимает сырьё, проводит выпуск и восст
     page.getByRole('combobox', { name: 'Сушёная продукция 1' }),
   ).toHaveValue(/.+/);
   await page.getByRole('link', { name: 'Высушено', exact: true }).click();
-  await page.getByRole('link', { name: 'Тестовая продукция' }).click();
+  const driedRow = page
+    .getByRole('row')
+    .filter({ hasText: 'Тестовая продукция' })
+    .first();
+  await expect(
+    driedRow.getByRole('link', { name: 'Тестовая продукция' }),
+  ).toHaveAttribute('href', /packing\/new\?productId=/);
+  await driedRow.getByRole('link', { name: 'Подробнее' }).click();
   await expect(
     page.locator('.batch-summary').getByText('0,125 кг', { exact: true }),
   ).toBeVisible();
@@ -799,6 +841,39 @@ test('показывает кабинеты по ролям и сохраняе�
           await target.evaluate(() => document.documentElement.scrollWidth),
         ).toBe(320);
       }
+      if (role === 'S') {
+        const number = await seedWorkflow(page, 'ship');
+        await target.goto('/shipments');
+        const tabs = target.getByRole('group', { name: 'Статус доставки' });
+        const waiting = tabs.getByRole('button', { name: /^Отгружено/ });
+        await expect(waiting).toHaveAttribute('aria-pressed', 'true');
+        const search = target.getByRole('searchbox');
+        await search.fill(number);
+        await expect(waiting.locator('strong')).toHaveText('1');
+        const order = target.getByRole('row').filter({ hasText: number });
+        await order.getByRole('button', { name: number }).click();
+        await target.getByRole('button', { name: 'К отгрузкам' }).click();
+        await expect(search).toHaveValue(number);
+        const confirm = order.getByRole('button', {
+          name: 'Подтвердить доставку',
+        });
+        await confirm.click();
+        await expect(order).toContainText('Остатки не изменятся');
+        await expect(waiting.locator('strong')).toHaveText('1');
+        await confirm.click();
+        await expect(target.locator('.delivery-success')).toContainText(number);
+        await expect(waiting.locator('strong')).toHaveText('0');
+        await expect(order).toHaveCount(0);
+        await tabs.getByRole('button', { name: 'Доставлено' }).click();
+        await expect(search).toHaveValue(number);
+        await expect(order).toBeVisible();
+        await expect(confirm).toHaveCount(0);
+        await tabs.getByRole('button', { name: 'Все', exact: true }).click();
+        await expect(order).toBeVisible();
+        expect(
+          await target.evaluate(() => document.documentElement.scrollWidth),
+        ).toBe(320);
+      }
       if (role === 'M') {
         const nav = target.getByRole('navigation', {
           name: 'Разделы приложения',
@@ -955,7 +1030,7 @@ test('черновик переживает потерю API и перезагр
   ).toBeVisible();
   await page.getByRole('button', { name: 'Провести', exact: true }).click();
   await expect(
-    page.getByRole('heading', { name: 'Операция проведена' }),
+    page.getByRole('heading', { name: 'Приёмка проведена' }),
   ).toBeVisible();
   await page.getByRole('link', { name: 'Принять ещё' }).click();
   await expect(page.getByLabel('Вес сырья, кг')).toHaveValue('');
@@ -1291,6 +1366,13 @@ test('поиск партии и восстановление черновико
     'href',
     '/production/new?batchId=' + fixture.balances[0].batchId,
   );
+  await expect(
+    batches.getByRole('link', { name: 'Подробнее' }),
+  ).toHaveAttribute('href', '/raw-batches/' + fixture.balances[0].batchId);
+  await batches.getByText(/кг/).first().click();
+  await expect(
+    page.getByRole('combobox', { name: 'Партия сырья' }),
+  ).toHaveValue(fixture.balances[0].batchId);
   let writes = 0;
   page.on('request', (request) => {
     if (
@@ -1349,7 +1431,7 @@ test('Фасовка нескольких товаров, офлайн-черн�
   test.setTimeout(180000);
   page.setDefaultTimeout(12000);
   const out = process.env.CAPTURE_PACKING;
-  const widths = [320, 360, 768, 1280];
+  const widths = [320, 360, 390, 430, 768, 1280];
   const overflow: string[] = [];
   async function snap(name: string) {
     await page.waitForTimeout(230);
@@ -1420,10 +1502,7 @@ test('Фасовка нескольких товаров, офлайн-черн�
     page.getByRole('combobox', { name, exact: true }).selectOption(value);
   const click = (name: string) =>
     page.getByRole('button', { name, exact: true }).click();
-  const success = () =>
-    expect(
-      page.getByRole('heading', { name: 'Операция проведена' }),
-    ).toBeVisible();
+  const success = () => expect(page.locator('.result-header h1')).toBeVisible();
   const skuData = (grams: number) => ({
     article: '090' + grams,
     code: '090' + grams,
@@ -1443,6 +1522,15 @@ test('Фасовка нескольких товаров, офлайн-черн�
   await expect(
     page.getByRole('combobox', { name: 'Сушёная продукция 1' }),
   ).toHaveValue(product.id);
+  await choose('Товар 1', large);
+  await page.getByRole('radio', { name: 'По кг' }).check();
+  await page.getByLabel('План фасовки, кг 1').fill('20,3');
+  await expect(page.locator('input[name="packs-0"]')).toHaveValue('40');
+  await expect(page.locator('.line-weight').first()).toContainText(
+    'Не фасуется из плана: 0,3 кг',
+  );
+  await page.getByRole('button', { name: /Максимум/ }).click();
+  await expect(page.getByLabel('Годных пачек 1')).toHaveValue('300');
   for (const [idx, skuId, count] of [
     [1, small, 200],
     [2, large, 100],
@@ -1484,7 +1572,12 @@ test('Фасовка нескольких товаров, офлайн-черн�
   await choose('Товар 1', small);
   await snap('01-pack');
   await click('Проверить данные');
-  await expect(page.getByText(/Общий расход: 72/)).toBeVisible();
+  await expect(
+    page
+      .locator('.review-lines > div')
+      .filter({ hasText: 'Общий расход' })
+      .locator('strong'),
+  ).toHaveText('72 кг');
   await snap('02-confirm');
   await click('Провести фасовку');
   await success();
@@ -1701,6 +1794,9 @@ test('сушка без привязки предлагает варианты, 
     'href',
     '/raw-batches/' + raw.balances[0].batchId,
   );
+  await card.getByRole('link', { name: 'О партии' }).click();
+  await page.getByRole('link', { name: 'К загрузкам', exact: true }).click();
+  await expect(card).toBeVisible();
   await card.getByText('Действия', { exact: true }).click();
   await expect(
     card.getByRole('link', { name: 'Корректировать' }),
@@ -1758,8 +1854,14 @@ test('сушка без привязки предлагает варианты, 
   await expect(partWeight).toHaveValue('1,5');
   await page.getByRole('button', { name: 'Проверить выгрузку' }).click();
   await expect(
-    page.getByText('Высушено: ' + one.name, { exact: false }),
-  ).toBeVisible();
+    page
+      .locator('.review-lines > div')
+      .filter({ hasText: one.name })
+      .locator('strong'),
+  ).toHaveText('1,125 кг');
+  await expect(page.locator('.review-lines')).toContainText(
+    'Коэффициент 1,33× · Потеря 25%',
+  );
   await page
     .getByRole('button', { name: 'Подтвердить выгрузку', exact: true })
     .click();
@@ -1873,9 +1975,7 @@ test('офлайн-цепочка от приёмки через две выгр
         exact: true,
       })
       .click();
-    await expect(
-      page.getByRole('heading', { name: 'Операция проведена' }),
-    ).toBeVisible();
+    await expect(page.locator('.result-header h1')).toBeVisible();
     await expect(page.locator('.result-actions a').first()).toBeVisible();
     if (i === 0) {
       await page.getByRole('link', { name: 'Следующий черновик' }).click();
@@ -1941,6 +2041,19 @@ test('сохранённая загрузка доступна без связи
   await saveDraft(page);
   await expect(page).toHaveURL(/\/drafts$/);
   const rows = page.locator('.draft-list li');
+  await expect(rows).toHaveCount(2);
+  await page.setViewportSize({ width: 320, height: 740 });
+  const tools = rows.last().locator('.draft-tools');
+  const open = tools.getByRole('link', { name: 'Открыть' });
+  const remove = tools.getByRole('button', { name: 'Удалить' });
+  await expect(open).toBeVisible();
+  await expect(remove).toBeVisible();
+  const primary = await open.boundingBox();
+  const danger = await remove.boundingBox();
+  expect(primary!.height).toBeGreaterThanOrEqual(44);
+  expect(danger!.x - primary!.x - primary!.width).toBeGreaterThanOrEqual(8);
+  page.once('dialog', (d) => d.dismiss());
+  await remove.click();
   await expect(rows).toHaveCount(2);
   page.once('dialog', (d) => d.accept());
   await rows.last().getByRole('button', { name: 'Удалить' }).click();

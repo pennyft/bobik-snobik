@@ -104,9 +104,12 @@ export function registerInventory(
           ),
     );
   };
-  app.get('/raw-stock', contract({ query: pagination }), async (request) => {
+  const rawQuery = pagination.extend({
+    includeZero: z.enum(['true', 'false']).optional(),
+  });
+  app.get('/raw-stock', contract({ query: rawQuery }), async (request) => {
     await requireRead(request);
-    return rawGroups(db, pagination.parse(request.query));
+    return rawGroups(db, rawQuery.parse(request.query));
   });
   const skuIdsQuery = z
     .string()
@@ -118,13 +121,18 @@ export function registerInventory(
     productTypeId: z.uuid().optional(),
     skuIds: skuIdsQuery,
   });
-  const stockQuery = pagination.extend({
+  const stockQuery = rawQuery.extend({
     skuId: z.uuid().optional(),
     skuIds: skuIdsQuery,
   });
   app.get('/packed-stock', contract({ query: stockQuery }), async (request) => {
     if (!(await roles(request)).length) throw forbidden();
-    return packedStock(db, stockQuery.parse(request.query));
+    const query = stockQuery.parse(request.query);
+    return packedStock(
+      db,
+      query,
+      query.includeZero === 'true' ? true : undefined,
+    );
   });
   app.get('/packing', contract({ query: pagination }), async (request) => {
     const access = await roles(request);
@@ -320,7 +328,7 @@ export function registerInventory(
     contract({ query: shipmentsQuery }),
     async (request) => {
       if (!canReadShipments(await roles(request))) throw forbidden();
-      return listShipments(db, shipmentsQuery.parse(request.query));
+      return listShipments(db, shipmentsQuery.parse(request.query), true);
     },
   );
   app.get('/write-offs', contract({ query: datesQuery }), async (request) => {
@@ -364,38 +372,14 @@ export function registerInventory(
     if (!canReadAudit(await roles(request))) throw forbidden();
     return listAudit(db, auditQuery.parse(request.query));
   });
-  app.post(
-    '/receipts',
-    contract({
-      body: receiptBody,
-      response: operationResponse,
-      status: 201,
-      idempotent: true,
-    }),
-    async (request, reply) =>
-      reply.code(201).send(
-        await postInventory(db, auth, request, key(request), {
-          route: 'receipts',
-          body: receiptBody.parse(request.body),
-        }),
-      ),
-  );
-  app.post(
-    '/production',
-    contract({
-      body: productionBody,
-      response: operationResponse,
-      status: 201,
-      idempotent: true,
-    }),
-    async (request, reply) =>
-      reply.code(201).send(
-        await postInventory(db, auth, request, key(request), {
-          route: 'production',
-          body: productionBody.parse(request.body),
-        }),
-      ),
-  );
+  post('/receipts', receiptBody, (body) => ({
+    route: 'receipts',
+    body: receiptBody.parse(body),
+  }));
+  post('/production', productionBody, (body) => ({
+    route: 'production',
+    body: productionBody.parse(body),
+  }));
   app.get(
     '/oven-loads/materials',
     contract({ query: pagination }),

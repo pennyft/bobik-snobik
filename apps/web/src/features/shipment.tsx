@@ -1,14 +1,17 @@
+import type { ReviewLine } from '../lib/drafts';
 import { useId, useContext, useEffect, useState, useRef } from 'react';
 import {
   kg,
   weightInGrams,
   normalizeWeightInput,
   packingGrams,
+  wholePacks,
+  weightSchema,
 } from '@bobik/shared/weight';
 import { api, type Entry } from '../lib/api';
-import { local } from '../lib/draft-plan';
+import { mass, decimal, local } from '../lib/draft-plan';
 import { DraftAccess, DraftInput } from '../lib/drafts';
-import { Picker, directoryTitle, type Batch } from './inventory';
+import { Picker, Plan, directoryTitle, type Batch } from './inventory';
 import { field, message, RequiredField } from './access/forms';
 import { useList } from './access/admin';
 
@@ -31,6 +34,7 @@ type Line = {
   version: string;
   grams: number;
   packs: string;
+  plan?: string;
   bad: string;
   waste: string;
   changed?: boolean;
@@ -52,12 +56,6 @@ type Check = {
 const skuPath = (id: string) =>
   '/skus?productTypeId=' + (local(id) ? id.split(':').at(-1) : id);
 const products = '/batches?kind=PRODUCT&available=true';
-export const mass = (grams: bigint) =>
-  kg(
-    (grams / 1000n).toString() +
-      '.' +
-      (grams % 1000n).toString().padStart(3, '0'),
-  );
 const amount = (grams: number, packs: string) =>
   grams > 0 &&
   Number.isInteger(Number(packs)) &&
@@ -76,6 +74,7 @@ function createRow(id: number, values = new URLSearchParams()): Line {
     version: get('version'),
     grams: Number(get('grams')),
     packs: get('packs'),
+    plan: get('packMode') === 'kg' ? get('plan') : undefined,
     bad: get('bad'),
     waste: get('waste'),
   };
@@ -83,15 +82,32 @@ function createRow(id: number, values = new URLSearchParams()): Line {
 const normalizedWaste = (s: string) => normalizeWeightInput(s.trim() || '0');
 const validKg = (s: string) => /^(?:0|[1-9]\d{0,11})(?:\.\d{1,3})?$/.test(s);
 
+function plannedMass(input: string, grams: number) {
+  const value = weightSchema.safeParse(normalizeWeightInput(input));
+  return value.success
+    ? wholePacks(weightInGrams(value.data), grams)
+    : undefined;
+}
+
+function rejectedGrams(row: Line) {
+  const waste = normalizedWaste(row.waste);
+  return (
+    amount(row.grams, row.bad) + (validKg(waste) ? weightInGrams(waste) : 0n)
+  );
+}
+
 export function ProductLines({
   correction = false,
   packing = false,
+  original,
 }: {
   packing?: boolean;
   correction?: boolean;
+  original?: FormData;
 }) {
   const group = useId();
   const fields = useContext(DraftInput);
+  const plan = useContext(Plan);
   const saved = new URLSearchParams(fields);
   const online = useContext(DraftAccess)?.online ?? true;
 
@@ -105,14 +121,20 @@ export function ProductLines({
     () => Math.max(...rows.map((r) => r.id)) + 1,
   );
   const credit = new Map<string, bigint>();
-  if (packing && correction)
-    for (const id of saved.getAll('shipmentRow')) {
-      const line = createRow(Number(id), saved);
+  if (packing && correction && original) {
+    // A restored draft may differ from the immutable document being reversed.
+    const before = new URLSearchParams();
+    original.forEach((value, key) => before.append(key, String(value)));
+    for (const id of before.getAll('shipmentRow')) {
+      const line = createRow(Number(id), before);
       credit.set(
         line.product,
-        (credit.get(line.product) ?? 0n) + amount(line.grams, line.packs),
+        (credit.get(line.product) ?? 0n) +
+          amount(line.grams, line.packs) +
+          rejectedGrams(line),
       );
     }
+  }
   const first = useList<Batch>(products, online && packing);
   const common = rows[0]?.product ?? '';
   const catalog = useList<Sku>(
@@ -184,16 +206,30 @@ export function ProductLines({
     loss = 0n;
   for (const row of rows) {
     packs += amount(1, row.packs);
-    const waste = normalizedWaste(row.waste);
-    const rejected = packing
-      ? amount(row.grams, row.bad) +
-        (validKg(waste) ? weightInGrams(waste) : 0n)
-      : 0n;
+    const rejected = packing ? rejectedGrams(row) : 0n;
     const grams = amount(row.grams, row.packs) + rejected;
     loss += rejected;
     total += grams;
     if (row.product)
       totals.set(row.product, (totals.get(row.product) ?? 0n) + grams);
+  }
+  function stock(row: Line) {
+    if (!packing) return stocks[row.sku] ?? row.quantity;
+    if (local(row.product))
+      return (
+        plan.options.find((item) => item.id === row.product)?.quantity ?? '0'
+      );
+    return stocks[row.product] ?? row.quantity;
+  }
+  function left(row: Line) {
+    // Local supplies are already net of other drafts in draftPlan.
+    const held = local(row.product) ? 0n : (plan.used.get(row.product) ?? 0n);
+    return (
+      weightInGrams(stock(row) || '0') +
+      (credit.get(row.product) ?? 0n) -
+      held -
+      (totals.get(row.product) ?? 0n)
+    );
   }
   function update(id: number, patch: Partial<Line>) {
     if (patch.sku !== undefined) setNotice('');
@@ -218,7 +254,16 @@ export function ProductLines({
       {notice && <p role="alert">{notice}</p>}
       {rows.map((row, index) => {
         const { id, product } = row;
-        const quantity = stocks[packing ? product : row.sku] ?? row.quantity;
+        const quantity = stock(row);
+        const calculator = packing && row.grams > 0;
+        const byWeight = calculator && row.plan !== undefined;
+        const planned = byWeight
+          ? plannedMass(row.plan!, row.grams)
+          : undefined;
+        const good = amount(row.grams, row.packs);
+        const maximum = calculator
+          ? wholePacks(left(row) + good, row.grams).packs
+          : 0n;
         return (
           <fieldset
             className="form-fields stock-line"
@@ -252,7 +297,8 @@ export function ProductLines({
                 name={'product-' + id}
                 title={(b) => b.name}
                 metadata={(b) => ({ quantity: b.quantity })}
-                onPick={(product, option) =>
+                onPick={(product, option) => {
+                  if (product === row.product) return;
                   update(id, {
                     product,
                     name: option?.title ?? '',
@@ -260,17 +306,27 @@ export function ProductLines({
                     sku: '',
                     version: '',
                     grams: 0,
+                    packs: '',
+                    bad: '',
+                    waste: '',
+                    plan: undefined,
                     changed: true,
-                  })
-                }
+                  });
+                }}
               />
             )}
             {(!packing || product) && (
               <>
                 {packing && (
                   <small>
-                    {correction ? 'Сейчас на складе' : 'Доступно'}:{' '}
-                    {quantity ? kg(quantity) : 'проверяем…'}
+                    {local(product)
+                      ? 'По черновику'
+                      : correction
+                        ? 'Сейчас на складе'
+                        : online
+                          ? 'На складе'
+                          : 'Последний остаток'}
+                    : {quantity ? kg(quantity) : 'проверяем…'}
                   </small>
                 )}
                 <DraftInput.Provider value={row.changed ? [] : fields}>
@@ -294,6 +350,9 @@ export function ProductLines({
                       ' г'
                     }
                     metadata={(s) => ({
+                      skuName: s.name,
+                      article: s.article,
+                      brand: s.brand,
                       version: s.version,
                       quantity: s.packs,
                       packGrams: s.packGrams,
@@ -306,6 +365,15 @@ export function ProductLines({
                           : { quantity: option?.quantity ?? '' }),
                         version: option?.version ?? '',
                         grams: option?.packGrams ?? 0,
+                        ...(row.plan !== undefined
+                          ? {
+                              packs:
+                                plannedMass(
+                                  row.plan,
+                                  option?.packGrams ?? 0,
+                                )?.packs.toString() ?? '',
+                            }
+                          : {}),
                       })
                     }
                   />
@@ -317,32 +385,131 @@ export function ProductLines({
                     {quantity !== row.quantity ? ' · остаток изменился' : ''}
                   </small>
                 )}
-                <RequiredField
-                  label={
-                    <>
-                      {packing ? 'Годных пачек' : 'Количество пачек'}
-                      <span className="sr-only"> {index + 1}</span>
-                    </>
-                  }
-                >
-                  <input
-                    type="number"
-                    inputMode="numeric"
-                    min={1}
-                    step={1}
-                    max={2147483647}
-                    name={'packs-' + id}
-                    required
-                    value={row.packs}
-                    onChange={(e) => update(id, { packs: e.target.value })}
-                  />
-                </RequiredField>
+                {calculator && (
+                  <div
+                    className="unload-mode pack-mode"
+                    role="radiogroup"
+                    aria-label={'Расчёт фасовки ' + (index + 1)}
+                  >
+                    <label>
+                      <input
+                        type="radio"
+                        name={'packMode-' + id}
+                        value="packs"
+                        checked={!byWeight}
+                        onChange={() => update(id, { plan: undefined })}
+                      />
+                      По пачкам
+                    </label>
+                    <label>
+                      <input
+                        type="radio"
+                        name={'packMode-' + id}
+                        value="kg"
+                        checked={byWeight}
+                        onChange={() =>
+                          update(id, {
+                            plan: good ? decimal(good).replace('.', ',') : '',
+                          })
+                        }
+                      />
+                      По кг
+                    </label>
+                  </div>
+                )}
+                {byWeight ? (
+                  <>
+                    <RequiredField
+                      label={
+                        <>
+                          План фасовки, кг
+                          <span className="sr-only"> {index + 1}</span>
+                        </>
+                      }
+                    >
+                      <input
+                        inputMode="decimal"
+                        autoComplete="off"
+                        required
+                        name={'plan-' + id}
+                        value={row.plan}
+                        onChange={(e) => {
+                          const plan = e.target.value;
+                          update(id, {
+                            plan,
+                            packs:
+                              plannedMass(plan, row.grams)?.packs.toString() ??
+                              '',
+                          });
+                        }}
+                      />
+                    </RequiredField>
+                    <input
+                      type="hidden"
+                      name={'packs-' + id}
+                      value={row.packs}
+                    />
+                  </>
+                ) : (
+                  <RequiredField
+                    label={
+                      <>
+                        {packing ? 'Годных пачек' : 'Количество пачек'}
+                        <span className="sr-only"> {index + 1}</span>
+                      </>
+                    }
+                  >
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      min={1}
+                      step={1}
+                      max={2147483647}
+                      name={'packs-' + id}
+                      required
+                      value={row.packs}
+                      onChange={(e) => update(id, { packs: e.target.value })}
+                    />
+                  </RequiredField>
+                )}
+                {calculator && (
+                  <button
+                    type="button"
+                    className="secondary pack-max"
+                    data-draft-row
+                    disabled={!maximum}
+                    onClick={() =>
+                      update(id, { packs: String(maximum), plan: undefined })
+                    }
+                  >
+                    Максимум
+                    <span> · {maximum.toLocaleString('ru-RU')} пач.</span>
+                  </button>
+                )}
+                {byWeight && row.plan && !planned && (
+                  <small role="alert">
+                    Введите положительный вес с точностью до грамма.
+                  </small>
+                )}
+                {planned && !planned.packs && (
+                  <small role="alert">
+                    Для одной пачки нужно {row.grams} г.
+                  </small>
+                )}
                 {row.grams > 0 && (
-                  <div className="line-weight">
+                  <div className="line-weight" aria-live="polite">
                     {row.packs ? (
                       <>
                         {row.grams} г × {row.packs} пач. ={' '}
-                        <strong>{mass(amount(row.grams, row.packs))}</strong>
+                        <strong>{mass(good)}</strong>
+                        {planned && planned.remainder > 0n && (
+                          <div>
+                            Не фасуется из плана:{' '}
+                            <span className="measure">
+                              {mass(planned.remainder)}
+                            </span>
+                          </div>
+                        )}
                       </>
                     ) : (
                       <>Вес пачки · {row.grams} г</>
@@ -442,15 +609,20 @@ export function ProductLines({
         {packing &&
           [...totals].map(([id, used]) => {
             const row = rows.find((r) => r.product === id)!;
-            const quantity = stocks[id] ?? row.quantity;
-            const left =
-              weightInGrams(quantity || '0') + (credit.get(id) ?? 0n) - used;
+            const quantity = stock(row);
+            const remaining = left(row);
             return (
-              <p key={id} className={left < 0 ? 'error' : ''}>
+              <p key={id} className={remaining < 0 ? 'error' : ''}>
                 {row.name} · расход{' '}
                 <span className="measure">{mass(used)}</span> ·{' '}
-                {left < 0 ? 'не хватает ' : 'останется '}
-                <span className="measure">{mass(left < 0 ? -left : left)}</span>
+                {remaining < 0 ? 'не хватает ' : 'останется '}
+                <span className="measure">
+                  {mass(remaining < 0 ? -remaining : remaining)}
+                </span>
+                {plan.used.has(id) && !local(id) ? ' с учётом черновиков' : ''}
+                {remaining < 0n
+                  ? ' · уменьшите количество или проверьте черновики'
+                  : ''}
                 {row.quantity && quantity !== row.quantity
                   ? ' · остаток изменился'
                   : ''}
@@ -492,22 +664,39 @@ export async function packPreview(
   body: object,
 ) {
   const result = await api<Forecast>('/' + mode + '/preview', 'POST', body);
-  return result.balances
-    .map(
-      (b) =>
-        b.number +
-        ' · ' +
-        (b.packs !== undefined ? b.packs + ' пач. · ' : '') +
-        kg(b.quantity),
-    )
-    .join('\n');
+  return result.balances.map(balanceLine);
 }
 
+function balanceLine(b: Forecast['balances'][number]): ReviewLine {
+  return {
+    label: b.number,
+    value: (b.packs !== undefined ? b.packs + ' пач. · ' : '') + kg(b.quantity),
+  };
+}
+export function skuLine(
+  values: FormData,
+  name: string,
+  grams: number,
+): ReviewLine {
+  const label = field(values, name + 'skuName');
+  return label
+    ? {
+        label,
+        detail: [
+          'Арт. ' + field(values, name + 'article'),
+          field(values, name + 'brand'),
+          grams + ' г',
+        ]
+          .filter(Boolean)
+          .join(' · '),
+      }
+    : { label: field(values, name + 'Label') };
+}
 export function packingData(values: FormData) {
   const { ids, items } = selectedItems(values);
   let good = 0n,
     loss = 0n;
-  const details: string[] = [];
+  const details: ReviewLine[] = [];
   const rows = items.map((item, index) => {
     const id = ids[index]!;
     const badPacks = Number(field(values, 'bad-' + id) || 0);
@@ -527,15 +716,20 @@ export function packingData(values: FormData) {
     const result = packingGrams(grams, item.packs, badPacks, wasteKg);
     good += result.good;
     loss += result.loss;
-    details.push(
-      field(values, 'sku-' + id + 'Label') +
-        ' · ' +
-        item.packs +
-        ' годных · ' +
-        mass(result.good) +
-        (badPacks ? ' · брак ' + badPacks + ' пач.' : '') +
-        (weightInGrams(wasteKg) ? ' · без упаковки ' + kg(wasteKg) : ''),
-    );
+    details.push({
+      ...skuLine(values, 'sku-' + id, grams),
+      value: item.packs + ' пач. · ' + mass(result.good),
+    });
+    if (badPacks || weightInGrams(wasteKg))
+      details.push({
+        label: 'Брак',
+        value: [
+          badPacks ? badPacks + ' пач.' : '',
+          weightInGrams(wasteKg) ? kg(wasteKg) + ' без упаковки' : '',
+        ]
+          .filter(Boolean)
+          .join(' · '),
+      });
     return {
       ...item,
       productTypeId: field(values, 'product-' + id),
@@ -547,14 +741,31 @@ export function packingData(values: FormData) {
   if (loss && !reason) throw Error('Укажите причину брака.');
   const body = { items: rows, reason };
 
+  details.push(
+    {
+      label: 'Годная продукция',
+      value:
+        items.reduce((sum, row) => sum + row.packs, 0) +
+        ' пач. · ' +
+        mass(good),
+      total: true,
+    },
+    { label: 'Брак', value: mass(loss) },
+  );
+  if (reason) details.push({ label: 'Причина', detail: reason });
+  details.push({
+    label: 'Общий расход',
+    value: mass(good + loss),
+    total: true,
+  });
   return {
     body,
-    summary: [
-      ...details,
-      'Годная продукция: ' + mass(good),
-      'Брак: ' + mass(loss) + (reason ? ' · ' + reason : ''),
-      'Общий расход: ' + mass(good + loss),
-    ].join('\n'),
+    details,
+    summary: details
+      .map((row) =>
+        [row.label, row.detail, row.value].filter(Boolean).join(' · '),
+      )
+      .join('\n'),
   };
 }
 
@@ -562,8 +773,12 @@ export async function checkPacking(values: FormData) {
   const result = packingData(values);
   const forecast = await packPreview('packing', result.body);
   return {
-    ...result,
-    summary: result.summary + '\n\nОстатки после подтверждения\n' + forecast,
+    body: result.body,
+    summary: [
+      ...result.details,
+      { label: 'Остатки после подтверждения', total: true },
+      ...forecast,
+    ],
   };
 }
 export async function checkShipment(values: FormData) {
@@ -574,17 +789,11 @@ export async function checkShipment(values: FormData) {
   const details = check.items.map((x) => {
     const grams = BigInt(x.packs) * BigInt(x.packGrams);
     total += grams;
-    return (
-      x.article +
-      ' · ' +
-      x.skuName +
-      ' · ' +
-      x.packGrams +
-      ' г × ' +
-      x.packs +
-      ' пач. = ' +
-      mass(grams)
-    );
+    return {
+      label: x.skuName,
+      detail: 'Арт. ' + x.article + ' · ' + x.packGrams + ' г',
+      value: x.packs + ' пач. · ' + mass(grams),
+    };
   });
   return {
     body,
@@ -592,14 +801,18 @@ export async function checkShipment(values: FormData) {
       check.items.map((line) => [line.article, line.skuName]),
     ),
     summary: [
-      check.customer,
+      { label: 'Покупатель', detail: check.customer },
       ...details,
-      'Итого ' + mass(total),
-      '',
-      'Остатки после отгрузки',
-      ...check.balances.map(
-        (b) => b.number + ' · ' + b.packs + ' пач. · ' + kg(b.quantity),
-      ),
-    ].join('\n'),
+      {
+        label: 'Итого',
+        value:
+          check.items.reduce((sum, x) => sum + x.packs, 0) +
+          ' пач. · ' +
+          mass(total),
+        total: true,
+      },
+      { label: 'Остатки после отгрузки', total: true },
+      ...check.balances.map(balanceLine),
+    ],
   };
 }

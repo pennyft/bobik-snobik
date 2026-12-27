@@ -40,6 +40,13 @@ export default defineConfig({
       },
     }),
   ],
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: { react: ['react', 'react-dom/client', 'react-router'] },
+      },
+    },
+  },
   server: {
     host: '127.0.0.1',
     proxy: {

@@ -1,6 +1,6 @@
 import { SelectField } from '../features/choices';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Link, NavLink, useLocation } from 'react-router';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router';
 import {
   ArrowLeft,
   FileChartColumn,
@@ -103,12 +103,58 @@ const parents: Record<string, string> = {
   '/production/finish': '/production',
   '/admin/operations/new': '/admin/corrections',
 };
+export function BatchBack({
+  fallback,
+  header = false,
+}: {
+  fallback: string;
+  header?: boolean;
+}) {
+  const { state } = useLocation();
+  const navigate = useNavigate();
+  const origin = state?.batchOrigin;
+  const label =
+    origin === '/production'
+      ? 'К загрузкам'
+      : fallback === '/raw-batches'
+        ? 'К партиям сырья'
+        : 'К высушенной продукции';
+  return (
+    <Link
+      className={header ? 'icon-button mobile-back' : 'batch-back'}
+      aria-label={header ? 'Назад' : undefined}
+      to={origin === '/production' ? origin : fallback}
+      onClick={(e) => {
+        if (
+          origin &&
+          e.button === 0 &&
+          !e.ctrlKey &&
+          !e.metaKey &&
+          !e.shiftKey &&
+          !e.altKey
+        ) {
+          e.preventDefault();
+          void navigate(-1);
+        }
+      }}
+    >
+      <ArrowLeft size={header ? 21 : 17} aria-hidden="true" />
+      {!header && label}
+    </Link>
+  );
+}
 function BackLink() {
   const { pathname, state } = useLocation();
+  if (/^\/(raw-batches|product-batches)\/(?!new$)[^/]+$/.test(pathname))
+    return (
+      <BatchBack
+        header
+        fallback={pathname.slice(0, pathname.lastIndexOf('/'))}
+      />
+    );
   const parent =
     parents[pathname] ??
-    (/^(\/raw-batches|\/product-batches)\/[^/]+$/.test(pathname) ||
-    pathname.endsWith('/new')
+    (pathname.endsWith('/new')
       ? pathname.slice(0, pathname.lastIndexOf('/'))
       : undefined);
   const from =

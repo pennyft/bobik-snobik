@@ -32,13 +32,29 @@ export function useList<T>(
   enabled = true,
   shared?: FirstPage<T>,
   refreshMs?: number,
+  initial?: { page: number; search: string },
 ) {
-  const [view, setView] = useState<{
-    path: string;
-    page: number;
-    search: string;
-  }>();
+  const [view, setView] = useState<
+    | {
+        path: string;
+        page: number;
+        search: string;
+      }
+    | undefined
+  >(() => initial && { ...initial, path });
   const [endpoint, queryString] = path.split('?');
+  if (view && view.path !== path && queryString?.includes('includeZero=')) {
+    const [previousEndpoint, previousQuery] = view.path.split('?');
+    const previous = new URLSearchParams(previousQuery);
+    const current = new URLSearchParams(queryString);
+    previous.delete('includeZero');
+    current.delete('includeZero');
+    if (
+      previousEndpoint === endpoint &&
+      previous.toString() === current.toString()
+    )
+      setView({ path, page: 1, search: view.search });
+  }
   const page = view?.path === path ? view.page : 1;
   const search =
     view?.path === path

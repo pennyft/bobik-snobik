@@ -1,6 +1,14 @@
-import { PackedStock, Packing, PackScrap } from './features/packing';
-import { Oven, FinishDrying } from './features/drying';
-import { lazy, StrictMode, Suspense, useEffect, useRef, useState } from 'react';
+import { DraftList } from './features/draft-list';
+import {
+  type ComponentType,
+  type ReactNode,
+  lazy,
+  StrictMode,
+  Suspense,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   BrowserRouter,
@@ -23,7 +31,6 @@ import {
   permissions,
   SectionHeading,
 } from './components/workspace';
-import { DraftList } from './features/draft-list';
 import { refreshChoices } from './lib/offline-choices';
 import { Dashboard } from './features/dashboard';
 import {
@@ -34,14 +41,6 @@ import {
 } from './lib/drafts';
 import { useConnection } from './lib/use-connection';
 import { AppUpdate, PushSettings, deviceSubscription } from './features/pwa';
-import {
-  AuditHistory,
-  BackdateForm,
-  CorrectionForm,
-  Corrections,
-  DocumentHistory,
-  ExpenseForm,
-} from './features/stock-documents';
 import {
   BatchDetail,
   Batches,
@@ -65,10 +64,45 @@ import {
 import '@fontsource-variable/inter/wght.css';
 import './styles/tokens.css';
 
-const Overview = lazy(() => import('./features/overview'));
-const Reports = lazy(() =>
-  import('./features/reports').then((module) => ({ default: module.Reports })),
+function screen<P extends object>(load: () => Promise<ComponentType<P>>) {
+  return lazy(async () => ({ default: await load() }));
+}
+function WorkspaceRoutes({ children }: { children: ReactNode }) {
+  return (
+    <Suspense fallback={<p role="status">Загрузка…</p>}>
+      <Routes>{children}</Routes>
+    </Suspense>
+  );
+}
+const packingModule = () => import('./features/packing');
+const PackedStock = screen(async () => (await packingModule()).PackedStock);
+const Packing = screen(async () => (await packingModule()).Packing);
+const PackScrap = screen(async () => (await packingModule()).PackScrap);
+const dryingModule = () => import('./features/drying');
+const Oven = screen(async () => (await dryingModule()).Oven);
+const FinishDrying = screen(async () => (await dryingModule()).FinishDrying);
+const stockDocumentsModule = () => import('./features/stock-documents');
+const AuditHistory = screen(
+  async () => (await stockDocumentsModule()).AuditHistory,
 );
+const BackdateForm = screen(
+  async () => (await stockDocumentsModule()).BackdateForm,
+);
+const CorrectionForm = screen(
+  async () => (await stockDocumentsModule()).CorrectionForm,
+);
+const Corrections = screen(
+  async () => (await stockDocumentsModule()).Corrections,
+);
+const DocumentHistory = screen(
+  async () => (await stockDocumentsModule()).DocumentHistory,
+);
+const ExpenseForm = screen(
+  async () => (await stockDocumentsModule()).ExpenseForm,
+);
+const reportsModule = () => import('./features/reports');
+const Reports = screen(async () => (await reportsModule()).Reports);
+const Overview = lazy(() => import('./features/overview'));
 
 function notifyTabs(userId?: string) {
   if (typeof BroadcastChannel === 'undefined') return;
@@ -114,6 +148,20 @@ function App() {
       setDraftWarning('');
     } catch {
       setDraftWarning(storageFailure);
+    }
+    // On the first visit there is no service worker to serve a new route offline.
+    if (!navigator.serviceWorker?.controller && !user.mustChangePassword) {
+      const { production, shipping } = permissions(user.roles);
+      try {
+        await Promise.all([
+          production && dryingModule(),
+          (production || shipping) && stockDocumentsModule(),
+        ]);
+      } catch {
+        setDraftWarning(
+          'Не удалось загрузить формы для работы без сети. Обновите страницу при наличии связи.',
+        );
+      }
     }
     if (generation !== epoch.current) return;
     bindAccount(user.id);
@@ -473,22 +521,16 @@ function App() {
             <Route path="*" element={<Navigate to="/profile" replace />} />
           </Routes>
         ) : role === 'M' ? (
-          <Suspense fallback={<p role="status">Загрузка…</p>}>
-            <Routes>
-              <Route path="/profile" element={profile} />
-              <Route path="/login" element={<Navigate to="/" replace />} />
-              {['/', '/production', '/warehouse', '/shipments'].map((path) => (
-                <Route
-                  key={path}
-                  path={path}
-                  element={<Overview key={path} />}
-                />
-              ))}
-              <Route path="*" element={denied} />
-            </Routes>
-          </Suspense>
+          <WorkspaceRoutes>
+            <Route path="/profile" element={profile} />
+            <Route path="/login" element={<Navigate to="/" replace />} />
+            {['/', '/production', '/warehouse', '/shipments'].map((path) => (
+              <Route key={path} path={path} element={<Overview key={path} />} />
+            ))}
+            <Route path="*" element={denied} />
+          </WorkspaceRoutes>
         ) : (
-          <Routes>
+          <WorkspaceRoutes>
             <Route path="/drafts" element={<DraftList paths={draftPaths} />} />
             <Route path="/" element={<Dashboard key={role} role={role} />} />
             <Route
@@ -499,7 +541,7 @@ function App() {
               path="/raw-batches"
               element={
                 canReadProduction ? (
-                  <Batches kind="RAW" canPost={canPost} />
+                  <Batches direct={role === 'P'} kind="RAW" canPost={canPost} />
                 ) : (
                   denied
                 )
@@ -556,7 +598,13 @@ function App() {
             />
             <Route
               path="/product-batches"
-              element={<Batches kind="PRODUCT" canPost={canPost} />}
+              element={
+                <Batches
+                  direct={role === 'P'}
+                  kind="PRODUCT"
+                  canPost={canPost}
+                />
+              }
             />
             <Route
               path="/product-batches/:id"
@@ -601,6 +649,7 @@ function App() {
                     admin={admin}
                     key="shipments"
                     kind="shipments"
+                    shippingFirst={role === 'S'}
                     canPost={canShip}
                   />
                 ) : (
@@ -731,7 +780,7 @@ function App() {
                 </>
               }
             />
-          </Routes>
+          </WorkspaceRoutes>
         )}
       </AppShell>
     </InventoryState>

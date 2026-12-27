@@ -24,6 +24,7 @@ export type Load = {
 export type Balance = { batchId: string; number: string; quantity: string };
 export const decimal = (g: bigint) =>
   String(g / 1000n) + '.' + String(g % 1000n).padStart(3, '0');
+export const mass = (grams: bigint) => kg(decimal(grams));
 function grams(value: string | null) {
   const result = weightSchema.safeParse(normalizeWeightInput(value ?? ''));
   return result.success ? weightInGrams(result.data) : 0n;

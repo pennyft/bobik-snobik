@@ -12,10 +12,16 @@ import {
 import Dexie, { liveQuery, type EntityTable } from 'dexie';
 
 export type DraftFields = [string, string][];
+export type ReviewLine = {
+  label: string;
+  value?: string;
+  detail?: string;
+  total?: boolean;
+};
 type Pending = {
   key: string;
   body: object;
-  summary: string;
+  summary: string | ReviewLine[];
   uncertain: boolean;
 };
 export type Draft = {
@@ -35,6 +41,9 @@ export type Draft = {
 export type Option = {
   id: string;
   title: string;
+  skuName?: string;
+  article?: string;
+  brand?: string;
   packGrams?: number;
   version?: string;
   quantity?: string;
@@ -276,11 +285,11 @@ export class DraftWriter {
     return task;
   }
   clear(balances?: Balance[]) {
-    const task=this.tail.then(async()=>{
+    const task = this.tail.then(async () => {
       if (this.current) await clearDraft(this.current, balances);
       this.current = undefined;
     });
-    this.tail=task.catch(()=>undefined);
+    this.tail = task.catch(() => undefined);
     return task;
   }
 }

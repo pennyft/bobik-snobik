@@ -1,3 +1,4 @@
+import { mass } from '../lib/draft-plan';
 import { useContext, useState, useEffect } from 'react';
 import {
   ArrowRight,
@@ -8,7 +9,7 @@ import {
   Truck,
 } from 'lucide-react';
 import { api } from '../lib/api';
-import { Link, useSearchParams } from 'react-router';
+import { Link, useNavigate, useSearchParams } from 'react-router';
 import { kg } from '@bobik/shared/weight';
 import { DraftInput, type DraftFields } from '../lib/drafts';
 import { DataTable, SectionHeading } from '../components/workspace';
@@ -20,7 +21,7 @@ import {
   Picker,
   CorrectionActions,
 } from './inventory';
-import { ProductLines, checkPacking, mass, packPreview } from './shipment';
+import { ProductLines, checkPacking, packPreview, skuLine } from './shipment';
 
 type Stock = {
   id: string;
@@ -81,9 +82,12 @@ export function PackedStock({
 }) {
   const [params] = useSearchParams();
   const archive = params.get('view') === 'history';
+  const navigate = useNavigate();
+  const [includeZero, setIncludeZero] = useState(false);
   const article = params.get('search');
   const stock = useList<Stock>(
-    '/packed-stock' + (article ? '?search=' + encodeURIComponent(article) : ''),
+    `/packed-stock?includeZero=${includeZero}` +
+      (article ? '&search=' + encodeURIComponent(article) : ''),
     !archive,
   );
   const history = useList<PackDoc>(
@@ -142,9 +146,29 @@ export function PackedStock({
       </div>
       {!archive ? (
         <>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={includeZero}
+              onChange={(e) => setIncludeZero(e.target.checked)}
+            />
+            Показать товары без остатка
+          </label>
           <ListControls list={stock} placeholder="Название или артикул" />
           <DataTable
             layout="packed"
+            onRowClick={
+              shippingFirst && canWriteBulk
+                ? (r) =>
+                    void navigate(
+                      BigInt(r.packs) > 0n
+                        ? '/shipments/new?skuId=' + r.id
+                        : '?view=history&search=' +
+                            encodeURIComponent(r.article),
+                      { state: { fromList: '/packed-stock' } },
+                    )
+                : undefined
+            }
             label="Остатки готовой продукции"
             rows={stock.result?.items ?? []}
             identify={(row) => row.id}
@@ -195,13 +219,15 @@ export function PackedStock({
                         <ChevronDown size={18} aria-hidden="true" />
                       </summary>
                       <div className="stock-links">
-                        <Link
-                          className="loss-link"
-                          to={'/pack-write-offs/new?skuId=' + r.id}
-                        >
-                          <PackageMinus size={17} aria-hidden="true" /> Списать
-                          брак
-                        </Link>
+                        {BigInt(r.packs) > 0n && (
+                          <Link
+                            className="loss-link"
+                            to={'/pack-write-offs/new?skuId=' + r.id}
+                          >
+                            <PackageMinus size={17} aria-hidden="true" />{' '}
+                            Списать брак
+                          </Link>
+                        )}
                         <Link
                           to={
                             '?view=history&search=' +
@@ -420,6 +446,9 @@ export function ScrapFields() {
         path="/packed-stock"
         title={title}
         metadata={(s) => ({
+          skuName: s.name,
+          article: s.article,
+          brand: s.brand ?? undefined,
           packGrams: s.packGrams,
           quantity: s.packs,
           version: s.version,
@@ -500,15 +529,19 @@ export function PackScrap() {
         return {
           body,
           summary: [
-            field(values, 'skuLabel'),
-            'Списать ' +
-              packs +
-              ' пач. · ' +
-              mass(BigInt(packs) * BigInt(field(values, 'grams'))),
-            reason,
-            'Остаток после подтверждения',
-            forecast,
-          ].join('\n'),
+            skuLine(values, 'sku', Number(field(values, 'grams'))),
+            {
+              label: 'Списать',
+              value:
+                packs +
+                ' пач. · ' +
+                mass(BigInt(packs) * BigInt(field(values, 'grams'))),
+              total: true,
+            },
+            { label: 'Причина', detail: reason },
+            { label: 'Остаток после подтверждения', total: true },
+            ...forecast,
+          ],
         };
       }}
     >

@@ -1,8 +1,8 @@
 import { useContext, useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { ArrowRight, ArrowUpRight, Flame, PackageOpen } from 'lucide-react';
-import { mass } from './shipment';
 import {
+  dryingSummary,
   kg,
   productionWeightError,
   weightSchema,
@@ -29,11 +29,13 @@ import {
   directoryTitle,
   PostingForm,
   ProductionHistory,
+  useStockPosition,
   CorrectionActions,
   weight,
 } from './inventory';
 
 import {
+  mass,
   available,
   decimal,
   local,
@@ -114,10 +116,18 @@ function ActiveLoads({
   batch: string | null;
 }) {
   const navigate = useNavigate();
+  const { saved, remember, restore, state } = useStockPosition();
   const list = useList<Load>(
     '/oven-loads?sort=desc' +
       (batch ? '&batchId=' + encodeURIComponent(batch) : ''),
+    true,
+    undefined,
+    undefined,
+    saved,
   );
+  useEffect(() => {
+    if (list.result) restore();
+  }, [list.result, restore]);
   const current = list.result as (Page<Load> & { weight: string }) | undefined;
   return (
     <>
@@ -148,6 +158,8 @@ function ActiveLoads({
                 <strong>{row.name}</strong>
                 <Link
                   className="oven-batch"
+                  state={state}
+                  onClick={() => remember(list)}
                   aria-label={'О партии ' + row.number}
                   to={'/raw-batches/' + row.batchId}
                 >
@@ -470,6 +482,7 @@ export function FinishDrying() {
         const validation = productionWeightError(inputWeight, output);
         if (validation) throw Error(validation);
         return {
+          drying: { name: productName, input: inputWeight, output },
           body: {
             ovenId: current.id,
             productTypeId,
@@ -477,22 +490,30 @@ export function FinishDrying() {
             weight: output,
             batchNumber,
           },
-          summary:
-            current.name +
-            ' · партия ' +
-            current.number +
-            ' · ' +
-            timestamp(current) +
-            '\nДо сушки: ' +
-            kg(inputWeight) +
-            '\nВысушено: ' +
-            productName +
-            ' · ' +
-            kg(output) +
-            '\nУсушка: ' +
-            mass(weightInGrams(inputWeight) - weightInGrams(output)) +
-            '\nОстанется в печи: ' +
-            mass(weightInGrams(current.weight) - weightInGrams(inputWeight)),
+          summary: [
+            {
+              label: current.name,
+              detail: 'Партия ' + current.number + ' · ' + timestamp(current),
+            },
+            { label: 'До сушки', value: kg(inputWeight) },
+            {
+              label: productName,
+              detail: 'После сушки',
+              value: kg(output),
+              total: true,
+            },
+            {
+              label: 'Усушка',
+              value: mass(weightInGrams(inputWeight) - weightInGrams(output)),
+              detail: dryingSummary(inputWeight, output),
+            },
+            {
+              label: 'Останется в печи',
+              value: mass(
+                weightInGrams(current.weight) - weightInGrams(inputWeight),
+              ),
+            },
+          ],
         };
       }}
     >
@@ -624,6 +645,9 @@ function Yield({ loaded }: { loaded: string }) {
                   {mass(weightInGrams(loaded) - weightInGrams(consumed.data))}
                 </strong>
               </span>
+            )}
+            {parsed.success && (
+              <span>{dryingSummary(consumed.data, parsed.data)}</span>
             )}
             {parsed.success && (
               <span>

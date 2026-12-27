@@ -3,7 +3,7 @@ import { useState, type FormEvent } from 'react';
 import { api, downloadReport, type Entry } from '../lib/api';
 import { DataTable, SectionHeading } from '../components/workspace';
 import { message } from './access/forms';
-import { kg } from '@bobik/shared/weight';
+import { kg, dryingLabels, showDrying } from '@bobik/shared/weight';
 import { Picker } from './inventory';
 import { actionLabels } from './stock-documents';
 
@@ -39,6 +39,15 @@ type Result = {
   weight?: string;
   groups: { name: string; weight: string }[];
   metrics?: { name: string; weight: string }[];
+  dryingByProduct: {
+    id: string;
+    name: string;
+    input: string;
+    output: string;
+    loss: string;
+    values: string[];
+  }[];
+  dryingMetrics: { name: string; value: string }[];
 };
 type Document = {
   productDefects?: string;
@@ -342,6 +351,17 @@ export function Reports() {
                   ))}
                 </div>
               </fieldset>
+              {selected.includes('production') && (
+                <SelectField
+                  name="drying"
+                  label="Усушка"
+                  items={{
+                    both: 'Коэффициент и процент потери',
+                    coefficient: 'Только коэффициент',
+                    percent: 'Только процент потери',
+                  }}
+                />
+              )}
               {!!selected.length && (
                 <details className="filters">
                   <summary>
@@ -480,7 +500,47 @@ export function Reports() {
                         {metric.name} <strong>{kg(metric.weight)}</strong>
                       </li>
                     ))}
+                    {section.dryingMetrics?.map(({ name, value }) => (
+                      <li key={name}>
+                        {name.replace(', %', '')}{' '}
+                        <strong>{showDrying(name, value)}</strong>
+                      </li>
+                    ))}
                   </ul>
+                )}
+                {!!section.dryingByProduct?.length && (
+                  <>
+                    <h3>Усушка по продукции</h3>
+                    <DataTable
+                      label="Усушка по продукции"
+                      rows={section.dryingByProduct}
+                      identify={(row) => row.id}
+                      columns={[
+                        { label: 'Продукция', cell: (r) => r.name },
+                        {
+                          label: 'До сушки',
+                          cell: (r) => kg(r.input),
+                          numeric: true,
+                        },
+                        {
+                          label: 'Выход',
+                          cell: (r) => kg(r.output),
+                          numeric: true,
+                        },
+                        {
+                          label: 'Потеря',
+                          cell: (r) => kg(r.loss),
+                          numeric: true,
+                        },
+                        ...(section.dryingMetrics ?? []).map(({ name }, i) => ({
+                          label: name.replace(', %', ''),
+                          cell: (r: { values: string[] }) =>
+                            showDrying(name, r.values[i] ?? '—'),
+                          numeric: true,
+                        })),
+                      ]}
+                    />
+                  </>
                 )}
                 {section.groups.length > 0 && (
                   <>
@@ -518,8 +578,10 @@ export function Reports() {
                             : section.type === 'audit' && label === 'Действие'
                               ? (actionLabels[row.cells[index] ?? ''] ??
                                 row.cells[index])
-                              : row.cells[index],
-                      numeric: label.endsWith(', кг'),
+                              : showDrying(label, row.cells[index]!),
+                      numeric:
+                        label.endsWith(', кг') ||
+                        Object.values(dryingLabels).includes(label),
                     }))}
                   />
                 )}

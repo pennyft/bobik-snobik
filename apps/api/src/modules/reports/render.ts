@@ -11,7 +11,7 @@ import type { loadReport, loadCombinedReport } from './data.js';
 type Report = Awaited<ReturnType<typeof loadReport>>;
 type Combined = Awaited<ReturnType<typeof loadCombinedReport>>;
 
-import { kg } from '@bobik/shared/weight';
+import { kg, dryingLabels, showDrying } from '@bobik/shared/weight';
 const date = (v: string) => v.split('-').reverse().join('.');
 const show = (label: string, value: string) =>
   value === '—'
@@ -20,19 +20,48 @@ const show = (label: string, value: string) =>
       ? kg(value).slice(0, -3).replaceAll('\u202f', ' ')
       : label === 'Дата' && /^\d{4}-/.test(value)
         ? date(value)
-        : value;
+        : showDrying(label, value);
+const rateFormat = (label: string) =>
+  label === dryingLabels.percent
+    ? '0.00%'
+    : label === dryingLabels.coefficient
+      ? '0.00"×"'
+      : undefined;
+const excelRate = (label: string, value: string) =>
+  label === dryingLabels.percent ? Number(value) / 100 : Number(value);
 const numberFormat = (value: number) =>
   Number.isInteger(value) ? '#,##0' : '#,##0.0##';
 function summary(report: Report) {
   const period = report.dateFrom
     ? `${date(report.dateFrom)} — ${date(report.dateTo)}`
     : `По ${date(report.dateTo)}`;
-  const totals = report.metrics
-    ?.map((metric) => `${metric.name} ${kg(metric.weight)}`)
-    .join(' | ');
+  const totals = [
+    ...(report.metrics ?? []).map(
+      (metric) => `${metric.name} ${kg(metric.weight)}`,
+    ),
+    ...report.dryingMetrics.map(
+      ({ name, value }) =>
+        name.replace(', %', '') + ' ' + showDrying(name, value),
+    ),
+  ].join(' | ');
   return `${period} | Строк: ${report.total}${totals ? ` | ${totals}` : report.weight === undefined ? '' : ` | Вес: ${kg(report.weight)}`}`;
 }
 
+const dryingColumns = (report: Report) => [
+  'Продукция',
+  'До сушки, кг',
+  'Выход, кг',
+  'Потеря, кг',
+  ...report.dryingMetrics.map((m) => m.name),
+];
+const dryingRows = (report: Report) =>
+  report.dryingByProduct.map((r) => [
+    r.name,
+    r.input,
+    r.output,
+    r.loss,
+    ...r.values,
+  ]);
 const groupRows = (report: Report) => [
   ['Получатель', 'Вес, кг'],
   ...report.groups.map((row) => [row.name, row.weight]),
@@ -72,6 +101,18 @@ async function excel(reports: Report[], combined?: Combined) {
       if (typeof cell.value === 'number')
         cell.numFmt = numberFormat(cell.value);
     });
+    for (const section of combined.sections) {
+      for (const { name, value } of section.dryingMetrics) {
+        sheet.getCell('E3').value = 'Усушка';
+        sheet.getColumn(5).width = 19;
+        const cell = sheet.addRow([section.title, name]).getCell(5);
+        if (value === '—') cell.value = value;
+        else {
+          cell.value = excelRate(name, value);
+          cell.numFmt = rateFormat(name)!;
+        }
+      }
+    }
     sheet.getRow(3).font = { bold: true };
   }
   for (const report of reports) {
@@ -90,6 +131,7 @@ async function excel(reports: Report[], combined?: Combined) {
         item.cells.map((value, index) => {
           const label = report.columns[index]!;
           if (value === '—') return null;
+          if (rateFormat(label)) return excelRate(label, value);
           if (label === 'Дата' && /^\d{4}-/.test(value)) return new Date(value);
           if (
             label.endsWith(', кг') ||
@@ -104,7 +146,8 @@ async function excel(reports: Report[], combined?: Combined) {
       if (subtotal >= 0 && item.cells[subtotal] !== '—') tinted = !tinted;
       row.eachCell((cell, col) => {
         if (typeof cell.value === 'number')
-          cell.numFmt = numberFormat(cell.value);
+          cell.numFmt =
+            rateFormat(report.columns[col - 1]!) ?? numberFormat(cell.value);
         if (cell.value instanceof Date) cell.numFmt = 'dd.mm.yyyy';
         if (typeof cell.value === 'string')
           cell.alignment = { wrapText: true, vertical: 'top' };
@@ -130,6 +173,25 @@ async function excel(reports: Report[], combined?: Combined) {
       },
     };
     if (!report.total) sheet.addRow(['Нет записей по выбранным условиям']);
+    if (report.dryingByProduct.length) {
+      sheet.addRow([]);
+      sheet.addRow(['Усушка по продукции']).font = { bold: true };
+      const headers = dryingColumns(report);
+      sheet.addRow(headers).font = { bold: true };
+      for (const cells of dryingRows(report)) {
+        const line = sheet.addRow(
+          cells.map((v, i) =>
+            !i || v === '—' ? v : i < 4 ? Number(v) : excelRate(headers[i]!, v),
+          ),
+        );
+        line.getCell(1).alignment = { wrapText: true };
+        line.eachCell((cell, i) => {
+          if (typeof cell.value === 'number')
+            cell.numFmt =
+              rateFormat(headers[i - 1]!) ?? numberFormat(cell.value);
+        });
+      }
+    }
     const totals = groupRows(report).map(([name, value], index) => [
       name,
       index ? Number(value) : value,
@@ -243,6 +305,25 @@ async function pdf(reports: Report[], combined?: Combined) {
                 layout: 'lightHorizontalLines',
               },
             ]),
+        ...(report.dryingByProduct.length
+          ? [
+              { text: 'Усушка по продукции', bold: true },
+              {
+                table: {
+                  headerRows: 1,
+                  widths: dryingColumns(report).map(() => '*'),
+                  body: [
+                    dryingColumns(report),
+                    ...dryingRows(report).map((row) =>
+                      row.map((v, i) =>
+                        i ? show(dryingColumns(report)[i]!, v) : v,
+                      ),
+                    ),
+                  ],
+                },
+              },
+            ]
+          : []),
         ...(report.groups.length
           ? [
               {

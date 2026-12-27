@@ -36,6 +36,32 @@ services:
       - '${DATA_DISK_PROBE:?empty directory on DB filesystem required}:/probe:ro'
     read_only: true
     tmpfs: [/tmp]
+  telegram:
+    <<: *service
+    profiles: [telegram]
+    build: { context: ., dockerfile: infra/docker/Dockerfile, target: telegram }
+    networks: [notifications]
+    secrets: [telegram_env]
+    environment:
+      DOMAIN: ${DOMAIN:?domain required}
+      PGDATABASE: bobik
+      BACKUP_DIR: /backups
+      BOT_QUEUE: /requests
+    volumes:
+      - type: bind
+        source: ${BACKUP_DIR:?external mount required}
+        target: /backups
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: ${BOT_QUEUE:-/var/lib/bobik/telegram-queue}
+        target: /requests
+        bind: { create_host_path: false }
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 384m
   migrate:
     profiles: [maintenance]
     build: { context: ., dockerfile: infra/docker/Dockerfile, target: migrate }
@@ -49,7 +75,9 @@ services:
     environment:
       APP_ORIGIN: https://${DOMAIN:?domain required}
       TRUSTED_PROXY_IP: 172.30.0.2
-    networks: [edge, database]
+    networks:
+      edge: { ipv4_address: 172.30.0.3 }
+      database: {}
     secrets: [api_env]
     init: true
     mem_limit: 1536m
@@ -86,6 +114,7 @@ services:
       timeout: 6s
       retries: 3
 networks:
+  notifications: {}
   database: { internal: true }
   edge:
     ipam:
@@ -95,6 +124,8 @@ volumes:
   tls:
   config:
 secrets:
+  telegram_env:
+    { file: '${SECRETS_DIR:?secrets directory required}/telegram.env' }
   ops_env: { file: '${SECRETS_DIR:?secrets directory required}/ops.env' }
   backup_key: { file: '${SECRETS_DIR:?secrets directory required}/backup.key' }
   db_password:

@@ -1,8 +1,14 @@
 import { URL } from 'node:url';
 import { Buffer } from 'node:buffer';
 import console from 'node:console';
-import { randomBytes, createCipheriv, createDecipheriv } from 'node:crypto';
-import { createWriteStream } from 'node:fs';
+import {
+  randomBytes,
+  createCipheriv,
+  createDecipheriv,
+  createHash,
+} from 'node:crypto';
+import { createWriteStream, createReadStream, constants } from 'node:fs';
+import { snapshot, readStatus } from './status.mjs';
 import {
   open,
   readFile,
@@ -73,8 +79,44 @@ async function backup(key) {
         },
       }),
   );
+  // Only attested, completed archives on the read-only mount may be sent.
+  const hash = createHash('sha256');
+  await pipeline(createReadStream(name + '.tmp'), hash);
+  await snapshot(name + '.json', {
+    sha256: hash.digest('hex'),
+    scheduled: mode === 'daily',
+  });
   await rename(name + '.tmp', name);
   console.log(name);
+  return name.slice(dir.length + 1);
+}
+async function requested(key) {
+  const handle = await open(
+    '/requests/backup',
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  );
+  let id;
+  try {
+    const info = await handle.stat();
+    if (!info.isFile() || info.size > 256) throw Error('Bad request');
+    id = JSON.parse(await handle.readFile('utf8')).id;
+  } finally {
+    await handle.close();
+  }
+  if (typeof id !== 'string' || !/^\d{13}-[a-f0-9]{32}$/.test(id))
+    throw Error('Bad request');
+  const result = join(dir, '.telegram-result.json');
+  if ((await readStatus(result))?.id === id) return;
+  const age = Date.now() - Number(id.slice(0, 13));
+  if (age < 0 || age > 300000) throw Error('Expired request');
+  await snapshot(result, { id, status: 'running' });
+  try {
+    const archive = await backup(key);
+    await snapshot(result, { id, status: 'ok', archive });
+  } catch {
+    await snapshot(result, { id, status: 'failed' });
+    throw Error('Backup failed');
+  }
 }
 // Explicit maintenance command, restricted to managed names in a dedicated directory.
 async function retain() {
@@ -100,6 +142,7 @@ async function retain() {
       continue;
     }
     await unlink(join(dir, f));
+    await rm(join(dir, f + '.json'), { force: true });
   }
 }
 async function decrypt(file, key, sink) {
@@ -154,6 +197,12 @@ async function main() {
   if (!/^[0-9a-f]{64}$/i.test(hex)) throw Error('Require a 32-byte hex key');
   const key = Buffer.from(hex, 'hex');
   if (mode === 'backup') return backup(key);
+  if (mode === 'requested') return requested(key);
+  if (mode === 'daily') {
+    await backup(key);
+    reconcile(db);
+    return retain();
+  }
   if (mode === 'restore') return restore(key);
   throw Error('Use backup, restore, check or retain');
 }

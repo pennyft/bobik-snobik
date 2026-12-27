@@ -31,6 +31,11 @@ RUN node --version
 USER 1000:1000
 ENTRYPOINT ["node","--env-file=/run/secrets/ops_env","/ops/ops.mjs"]
 
+FROM base AS telegram
+COPY infra/backup/telegram.mts /ops/
+USER node
+ENTRYPOINT ["node","--env-file=/run/secrets/telegram_env","/ops/telegram.mts"]
+
 FROM caddy:2.10.2-alpine AS web
 COPY --from=build /srv/apps/web/dist /srv
 COPY infra/caddy/Caddyfile /etc/caddy/Caddyfile

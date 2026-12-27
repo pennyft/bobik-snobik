@@ -5,6 +5,9 @@ coverage/
 # Local configuration and credentials
 .env
 .env.*
+*.env
+db_password
+secrets/
 !.env.example
 .npmrc
 .pgpass

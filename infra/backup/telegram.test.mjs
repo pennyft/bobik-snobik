@@ -1,0 +1,260 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
+import { randomBytes, createHash, createCipheriv } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import {
+  mkdtemp,
+  writeFile,
+  readFile,
+  access,
+  truncate,
+  rm,
+} from 'node:fs/promises';
+import { join } from 'node:path';
+import { command, tick, archives, telegram } from './telegram.mts';
+
+const chat = 123;
+const msg = (text, id = chat) => ({
+  message: {
+    text,
+    from: { id, is_bot: false },
+    chat: { id, type: 'private' },
+    date: Math.floor(Date.now() / 1000),
+  },
+});
+async function fixture(t) {
+  const dir = await mkdtemp(join(tmpdir(), 'bobik-bot-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const events = [];
+  const config = {
+    queue: dir,
+    dir,
+    db: 'bobik',
+    ids: [chat],
+    call: async (method, data) => {
+      events.push({ method, data });
+    },
+    probe: async () => ({ web: true, certificate: true }),
+  };
+  const monitor = async (alarms = []) =>
+    writeFile(
+      join(dir, '.monitor.json'),
+      JSON.stringify({
+        time: Date.now(),
+        alarms,
+        metrics: {
+          readyAt: Date.now(),
+          ledgerAt: Date.now(),
+          freeMemoryPct: 61,
+          backupHours: 1,
+        },
+      }),
+    );
+  await monitor();
+  const archive = async (scheduled = false) => {
+    const iv = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', randomBytes(32), iv);
+    const bytes = Buffer.concat([
+      iv,
+      cipher.update('synthetic test data'),
+      cipher.final(),
+      cipher.getAuthTag(),
+    ]);
+    const name = 'bobik-' + Date.now() + '-0123456789.backup';
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    const file = join(dir, name);
+    await writeFile(file, bytes);
+    await writeFile(file + '.json', JSON.stringify({ sha256, scheduled }));
+    return { name, file, bytes };
+  };
+  return { config, events, dir, archive, monitor };
+}
+test('Reject unauthorized IDs, group chats, mismatched sender and bot messages for all commands', async (t) => {
+  const { config, events, dir } = await fixture(t);
+  for (const text of [
+    '/backup',
+    '/backups',
+    '/status',
+    '/server',
+    '/health',
+    '/help',
+  ]) {
+    const { message } = msg(text);
+    for (const q of [
+      msg(text, 777),
+      { message: { ...message, chat: { id: chat, type: 'group' } } },
+      { message: { ...message, from: { id: 2, is_bot: false } } },
+      { message: { ...message, from: { id: chat, is_bot: true } } },
+    ]) {
+      await command(config, q);
+    }
+  }
+  assert.deepEqual(events, []);
+  await assert.rejects(access(join(dir, 'backup')));
+});
+test('No shell, restore, arbitrary paths or stale backup requests', async (t) => {
+  const { config, events, dir } = await fixture(t);
+  for (const text of [
+    '/restore',
+    '/backups ../../test',
+    '/backup; exit',
+    '/help',
+  ])
+    await command(config, msg(text));
+  const old = msg('/backup');
+  old.message.date = 0;
+  await command(config, old);
+  assert.equal(events.length, 5);
+  assert.ok(events.every((x) => x.method === 'sendMessage'));
+  await assert.rejects(access(join(dir, 'backup')));
+});
+test('Concurrent requests produce a single job and wait for the actual result', async (t) => {
+  const { config, events, dir } = await fixture(t);
+  await Promise.all([
+    command(config, msg('/backup')),
+    command(config, msg('/backup')),
+  ]);
+  assert.equal(
+    events.filter((e) => e.data.text.includes('Запрос принят')).length,
+    1,
+  );
+  const { id } = JSON.parse(await readFile(join(dir, 'backup'), 'utf8'));
+  await tick(config, {});
+  assert.equal(events.length, 2);
+  await writeFile(
+    join(dir, '.telegram-result.json'),
+    JSON.stringify({ id, status: 'failed' }),
+  );
+  await tick(config, {});
+  assert.match(events.at(-1).data.text, /Ошибка/);
+  await assert.rejects(access(join(dir, 'backup')));
+});
+test('Send only verified archives from the managed database, detect changes', async (t) => {
+  const { config, events, dir, archive } = await fixture(t);
+  const { file, bytes } = await archive();
+  await writeFile(
+    join(dir, 'bobik-1234567891234-1234567890.backup'),
+    randomBytes(60),
+  );
+  assert.equal((await archives(dir, 'bobik')).length, 1);
+  assert.equal((await archives(dir, 'other')).length, 0);
+  await command(config, msg('/backups'));
+  assert.match(events[0].data.text, /0123456789/);
+  await command(config, msg('/backups 0123456789'));
+  const document = events.at(-1);
+  assert.equal(document.method, 'sendDocument');
+  assert.deepEqual(
+    Buffer.from(await document.data.get('document').arrayBuffer()),
+    bytes,
+  );
+  await writeFile(file, randomBytes(bytes.length));
+  await command(config, msg('/backups 0123456789'));
+  assert.match(events.at(-1).data.text, /не совпала/);
+  await truncate(file, 49000001);
+  await command(config, msg('/backups 0123456789'));
+  assert.match(events.at(-1).data.text, /BACKUP_DIR/);
+  assert.equal(events.filter((e) => e.method === 'sendDocument').length, 1);
+});
+test('Scheduled delivery failure keeps the external copy and reports the fallback once', async (t) => {
+  const { config, events, archive } = await fixture(t);
+  const { file, bytes } = await archive(true);
+  const call = config.call;
+  config.call = async (method, data) => {
+    if (method === 'sendDocument') throw Error('mock error');
+    return call(method, data);
+  };
+  const state = {};
+  await tick(config, state);
+  await tick(config, state);
+  assert.equal(events.length, 1);
+  assert.match(events[0].data.text, /доставка не подтверждена/i);
+  assert.deepEqual(await readFile(file), bytes);
+});
+test('Service health, alarm deduplication, recovery and offline Telegram', async (t) => {
+  const { config, events, monitor } = await fixture(t);
+  for (const text of ['/status', '/server', '/health'])
+    await command(config, msg(text));
+  assert.match(events[0].data.text, /PostgreSQL: OK/);
+  assert.match(events[1].data.text, /61%/);
+  assert.match(events[2].data.text, /Сверка журнала: OK/);
+  const state = {};
+  await monitor(['ledger', 'database']);
+  await assert.rejects(
+    tick(
+      {
+        ...config,
+        call: async () => {
+          throw Error('offline');
+        },
+      },
+      state,
+    ),
+  );
+  await tick(config, state);
+  await tick(config, state);
+  assert.equal(events.length, 4);
+  assert.match(events.at(-1).data.text, /PostgreSQL/);
+  await monitor();
+  await tick(config, state);
+  assert.match(events.at(-1).data.text, /Восстановлено/);
+  await tick(config, state);
+  assert.equal(events.length, 5);
+});
+test('Missing snapshots do not clear alarms, one blocked chat does not prevent another delivery', async (t) => {
+  const { config, events, monitor, dir } = await fixture(t);
+  const call = config.call;
+  config.ids.unshift(456);
+  config.call = async (method, data) => {
+    if (data.chat_id === 456) throw Error('blocked');
+    return call(method, data);
+  };
+  const state = {};
+  await monitor(['database']);
+  await assert.rejects(tick(config, state));
+  assert.match(events[0].data.text, /PostgreSQL/);
+  await rm(join(dir, '.monitor.json'));
+  await assert.rejects(tick(config, state));
+  assert.doesNotMatch(events[1].data.text, /Восстановлено/);
+  await monitor();
+  await tick(config, state);
+  assert.match(events[2].data.text, /Восстановлено: PostgreSQL/);
+});
+test('Refuse Telegram redirects and failed API responses', async () => {
+  const call = telegram('123:' + 'x'.repeat(32), async (_url, options) => {
+    assert.equal(options.redirect, 'error');
+    return new globalThis.Response('{"ok":false}');
+  });
+  await assert.rejects(call('sendMessage', {}), /Telegram refused/);
+});
+
+test('A corrupt queue file cannot block the next backup', async (t) => {
+  const { config, dir } = await fixture(t);
+  const path = join(dir, 'backup');
+  for (const bad of ['', '{"id":', 'null', '{}']) {
+    await writeFile(path, bad);
+    await tick(config, {});
+    await assert.rejects(access(path), { code: 'ENOENT' });
+  }
+  await command(config, msg('/backup'));
+  assert.equal(JSON.parse(await readFile(path, 'utf8')).chat, chat);
+});
+test('An unreachable owner does not block other backup requests', async (t) => {
+  const { config, dir, archive } = await fixture(t);
+  config.ids.push(456);
+  await command(config, msg('/backup'));
+  const path = join(dir, 'backup');
+  const { id } = JSON.parse(await readFile(path, 'utf8'));
+  const { name } = await archive();
+  await writeFile(
+    join(dir, '.telegram-result.json'),
+    JSON.stringify({ id, status: 'ok', archive: name }),
+  );
+  config.call = async () => {
+    throw Error('unavailable');
+  };
+  await assert.rejects(tick(config, {}), /Delivery unavailable/);
+  config.call = async () => {};
+  await command(config, msg('/backup', 456));
+  assert.equal(JSON.parse(await readFile(path, 'utf8')).chat, 456);
+});

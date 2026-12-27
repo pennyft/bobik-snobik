@@ -82,9 +82,16 @@ export async function rawGroups(
     page,
     pageSize,
     search,
-  }: { page: number; pageSize: number; search?: string },
+    includeZero,
+  }: { page: number; pageSize: number; search?: string; includeZero?: string },
 ) {
-  const groups = Prisma.sql`SELECT m.id,m.name,sum(s.quantity)::text quantity,count(*)::int count FROM material_types m JOIN batches b ON b.material_type_id=m.id JOIN stock_balances s ON s.batch_id=b.id GROUP BY m.id HAVING strpos(lower(m.name COLLATE pg_catalog."und-x-icu"),lower(${search ?? ''} COLLATE pg_catalog."und-x-icu"))>0 OR bool_or(strpos(lower(b.number COLLATE pg_catalog."und-x-icu"),lower(${search ?? ''} COLLATE pg_catalog."und-x-icu"))>0)`;
+  const needle = Prisma.sql`lower(${search ?? ''} COLLATE pg_catalog."und-x-icu")`;
+  const groups = Prisma.sql`SELECT m.id,m.name,sum(s.quantity)::text quantity,count(*)::int count
+    FROM material_types m JOIN batches b ON b.material_type_id=m.id
+    JOIN stock_balances s ON s.batch_id=b.id
+    WHERE b.kind='RAW' ${includeZero === 'true' ? Prisma.empty : Prisma.sql`AND s.quantity>0`}
+    AND (strpos(lower(m.name COLLATE pg_catalog."und-x-icu"),${needle})>0 OR strpos(lower(b.number COLLATE pg_catalog."und-x-icu"),${needle})>0)
+    GROUP BY m.id`;
   const [items, count] = await db.$transaction(
     [
       db.$queryRaw<
@@ -114,7 +121,10 @@ export async function listBatches(
     [
       db.$queryRaw<
         Batch[]
-      >`SELECT * FROM (${summaries}) batch_summary ${where} ORDER BY number ${order},id OFFSET ${skip} LIMIT ${take}`,
+      >`SELECT batch_summary.*, CASE WHEN kind='RAW' THEN EXISTS (
+        SELECT 1 FROM oven_loads l JOIN stock_balances os ON os.batch_id=l.oven_id
+        WHERE l.batch_id=batch_summary.id AND os.quantity>0
+      ) ELSE false END AS "inOven" FROM (${summaries}) batch_summary ${where} ORDER BY number ${order},id OFFSET ${skip} LIMIT ${take}`,
       db.$queryRaw<
         { total: number }[]
       >`SELECT count(*)::int AS total FROM (${summaries}) batch_summary ${where}`,

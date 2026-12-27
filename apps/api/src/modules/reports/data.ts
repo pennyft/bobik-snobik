@@ -1,5 +1,6 @@
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { z } from 'zod';
+import { dryingLabels, dryingRates, weightInGrams } from '@bobik/shared/weight';
 import { ApiError } from '../../lib/http.js';
 import { businessDay } from '../inventory/service.js';
 
@@ -56,6 +57,7 @@ export const combinedQuery = z
     batchId: z.uuid().optional(),
     detail: z.literal('batches').optional(),
     supplierId: z.uuid().optional(),
+    drying: z.enum(['coefficient', 'percent', 'both']).optional(),
     customerId: z.uuid().optional(),
   })
   .refine(
@@ -64,7 +66,7 @@ export const combinedQuery = z
   );
 type CombinedFilter = z.infer<typeof combinedQuery>;
 type SectionFilter = Filter &
-  Pick<CombinedFilter, 'productTypeId' | 'supplierId'>;
+  Pick<CombinedFilter, 'productTypeId' | 'supplierId' | 'drying'>;
 const exportLimit = 10000;
 const kindName = Prisma.sql`CASE WHEN b.kind='RAW' THEN 'Сырьё' WHEN b.kind='OVEN' THEN 'В печи' WHEN b.kind='PACKED' THEN 'Готовая продукция' ELSE 'Продукция' END`;
 const doc = Prisma.sql`coalesce(r.batch_snapshot, p.number, s.number, w.number, c.number, packing.number, CASE WHEN o.kind='OVEN_LOAD' THEN b.number END)`;
@@ -134,7 +136,7 @@ function selection(type: DataType, q: SectionFilter, until: string) {
   if (type === 'production')
     return Prisma.sql`SELECT m.id::text AS id, m.effective_date::text AS date, coalesce(output.batch_snapshot,b.number) AS batch,
     to_char(loading.created_at AT TIME ZONE 'Europe/Minsk','DD.MM.YYYY HH24:MI:SS') AS loaded,
-    coalesce(output.product_snapshot,l.material_snapshot,raw.material_snapshot) AS name,
+    b.product_type_id AS product_key,coalesce(output.product_snapshot,l.material_snapshot,raw.material_snapshot) AS name,
     CASE WHEN b.kind IN ('RAW','OVEN') THEN 'Расход сырья' ELSE 'Выпуск продукции' END AS category,
     ${doc} AS document,o.kind::text AS action,u.display_name AS actor,
     CASE WHEN b.kind='PRODUCT' AND l.oven_id IS NOT NULL THEN used.weight-m.delta END AS dryingloss,
@@ -421,12 +423,13 @@ async function readSection(
       total: number;
       amount: Prisma.Decimal | null;
       dryingloss?: Prisma.Decimal;
+      dried?: Prisma.Decimal;
       loss?: Prisma.Decimal;
       waste?: Prisma.Decimal;
       used?: Prisma.Decimal;
     }[]
   >`SELECT count(*)::int AS total,
-${type === 'packing' ? Prisma.sql`sum(loss) loss,sum(waste) waste,sum(used) used,` : type === 'production' ? Prisma.sql`sum(dryingloss) dryingloss,` : Prisma.empty}
+${type === 'packing' ? Prisma.sql`sum(loss) loss,sum(waste) waste,sum(used) used,` : type === 'production' ? Prisma.sql`sum(dryingloss) dryingloss,sum(amount) FILTER (WHERE dryingloss IS NOT NULL) dried,` : Prisma.empty}
       ${type === 'audit' || split ? Prisma.sql`NULL` : Prisma.sql`sum(amount)`} AS amount FROM (${src}) report`;
   const total = summary?.total ?? 0;
   if (limit !== undefined && total > limit)
@@ -490,6 +493,48 @@ ${type === 'packing' ? Prisma.sql`sum(loss) loss,sum(waste) waste,sum(used) used
       : [];
   const format = (v: Row[string] | undefined) =>
     Prisma.Decimal.isDecimal(v) ? v.toFixed(3) : String(v ?? '—');
+  // Only oven outputs have a matching raw input. Exclude legacy production
+  // and consumption lines from both sides of the ratio.
+  const measures =
+    type === 'production'
+      ? (['coefficient', 'percent'] as const).filter(
+          (key) => !q.drying || q.drying === 'both' || key === q.drying,
+        )
+      : [];
+  function rates(
+    loss: Row[string] | undefined,
+    dried: Row[string] | undefined,
+  ) {
+    if (loss == null || dried == null) return;
+    const output = weightInGrams(format(dried));
+    return dryingRates(weightInGrams(format(loss)) + output, output);
+  }
+  const overall = rates(summary?.dryingloss, summary?.dried);
+  const products =
+    type === 'production' && overall
+      ? await tx.$queryRaw<
+          {
+            id: string;
+            name: string;
+            loss: Prisma.Decimal;
+            output: Prisma.Decimal;
+          }[]
+        >`
+    SELECT product_key AS id,(array_agg(name ORDER BY ordering DESC,id DESC))[1] AS name,
+      sum(dryingloss) AS loss,sum(amount) AS output FROM (${src}) releases
+    WHERE dryingloss IS NOT NULL GROUP BY product_key ORDER BY name,product_key`
+      : [];
+  const dryingByProduct = products.map((row) => {
+    const rate = rates(row.loss, row.output);
+    return {
+      id: row.id,
+      name: row.name,
+      input: row.loss.plus(row.output).toFixed(3),
+      output: row.output.toFixed(3),
+      loss: row.loss.toFixed(3),
+      values: measures.map((key) => rate?.[key] ?? '—'),
+    };
+  });
   return {
     title: reportTitles[type],
     dateFrom: type === 'balances' ? undefined : q.dateFrom,
@@ -497,21 +542,35 @@ ${type === 'packing' ? Prisma.sql`sum(loss) loss,sum(waste) waste,sum(used) used
     total,
     page: q.page,
     pageSize: q.pageSize,
-    columns: keys.map((key) =>
-      key === 'amount' && type === 'oven'
-        ? 'Загружено, кг'
-        : key === 'batch' && ['write-offs', 'batch-movement'].includes(type)
-          ? 'Партия / продукция'
-          : titles[key]!,
-    ),
-    rows: rows.map((row) => ({
-      id: format(row.id),
-      cells: keys.map((key) =>
-        key === 'action'
-          ? (actions[format(row[key])] ?? format(row[key]))
-          : format(row[key]),
-      ),
+    dryingByProduct,
+    dryingMetrics: measures.map((key) => ({
+      name: dryingLabels[key],
+      value: overall?.[key] ?? '—',
     })),
+    columns: [
+      ...keys.map((key) =>
+        key === 'amount' && type === 'oven'
+          ? 'Загружено, кг'
+          : key === 'batch' && ['write-offs', 'batch-movement'].includes(type)
+            ? 'Партия / продукция'
+            : titles[key]!,
+      ),
+      ...measures.map((key) => dryingLabels[key]),
+    ],
+    rows: rows.map((row) => {
+      const ratios = rates(row.dryingloss, row.amount);
+      return {
+        id: format(row.id),
+        cells: [
+          ...keys.map((key) =>
+            key === 'action'
+              ? (actions[format(row[key])] ?? format(row[key]))
+              : format(row[key]),
+          ),
+          ...measures.map((key) => ratios?.[key] ?? '—'),
+        ],
+      };
+    }),
     weight:
       type === 'audit' || split
         ? undefined

@@ -104,12 +104,16 @@ img {
   top: 0;
   height: 100dvh;
   overflow-y: auto;
+  scrollbar-width: none;
   display: flex;
   flex-direction: column;
   gap: 18px;
   padding: 24px 14px 16px;
   border-right: 1px solid var(--border);
   background: var(--surface);
+}
+.sidebar::-webkit-scrollbar {
+  display: none;
 }
 .brand {
   display: flex;
@@ -942,6 +946,9 @@ button:disabled {
   line-height: 1.3;
   scroll-margin-top: 72px;
 }
+.result-header h1[tabindex='-1']:focus {
+  outline: none;
+}
 .result-icon {
   display: grid;
   place-items: center;
@@ -959,7 +966,7 @@ button:disabled {
   font-weight: 500;
 }
 .result-panel h3 {
-  margin: 0 0 7px;
+  margin: 18px 0 7px;
   font-size: 0.875rem;
   font-weight: 550;
   color: var(--muted);
@@ -1017,6 +1024,14 @@ button:disabled {
   flex: 1 1 12rem;
   min-height: 46px;
 }
+.result-panel .result-actions .secondary {
+  background: var(--active);
+  border-color: var(--control);
+}
+.result-panel .result-actions .secondary:hover {
+  background: var(--border);
+  border-color: var(--muted);
+}
 .result-more {
   margin-top: 16px;
   border-top: 1px solid var(--border);
@@ -1052,6 +1067,44 @@ button:disabled {
   margin: 18px 0 10px;
   padding-top: 16px;
   border-top: 1px solid var(--border);
+}
+.review-lines {
+  margin: 0;
+}
+.review-lines > div {
+  padding: 10px 0;
+}
+.review-lines > div + div {
+  border-top: 1px solid var(--border);
+}
+.review-lines dt {
+  font-weight: 600;
+}
+.review-lines dd {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 12px;
+  align-items: baseline;
+}
+.review-lines dd span {
+  color: var(--muted);
+  font-size: 0.925rem;
+}
+.review-lines dd strong {
+  font-size: 1.075rem;
+  word-spacing: 0.02em;
+}
+.review-lines [data-total='true'] {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+.review-lines [data-total='true'] dd:has(span) {
+  width: 100%;
 }
 .review-panel .document-comparison {
   background: var(--background);
@@ -2185,6 +2238,49 @@ td[data-label='Остаток'] strong {
 .material-list .list-search {
   margin-inline: 12px;
 }
+.material-list summary[data-pointer]:focus {
+  outline: none;
+}
+.batch-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 44px;
+  font-weight: 500;
+  text-decoration: none;
+  color: var(--muted);
+}
+.batch-back:hover {
+  color: var(--text);
+  text-decoration: underline;
+}
+.batch-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.data-table .batch-actions a {
+  min-height: 44px;
+  justify-content: center;
+  padding-inline: 14px;
+  border-radius: var(--radius);
+  text-decoration: none;
+}
+.data-table .batch-more {
+  border: 1px solid var(--control);
+  background: var(--surface);
+}
+.data-table .batch-more:hover {
+  background: var(--background);
+}
+.data-table[data-layout='stock'] .batch-actions .row-go,
+.data-table[data-layout='oven'] td a.row-go:not(.button),
+.data-table[data-layout='packed'] .stock-commands .row-go {
+  background: var(--primary);
+  color: var(--surface);
+}
 .material-list summary:focus-visible,
 .mobile-nav :focus-visible {
   outline-offset: -3px;
@@ -2208,6 +2304,7 @@ td[data-label='Остаток'] strong {
 .data-table[data-layout='shipment'] .waiting {
   color: #865211;
 }
+.data-table[data-layout='stock'] .status-chip::before,
 .data-table[data-layout='shipment'] .status-chip::before {
   content: '';
   display: inline-block;
@@ -2461,6 +2558,9 @@ td[data-label='Остаток'] strong {
 .shipment-period summary span {
   overflow-wrap: anywhere;
   min-width: 0;
+}
+.overview-filters .shipment-period:not([open]) .period-filter {
+  display: none;
 }
 .overview-filters .shipment-period[open] {
   grid-area: 3/1/4/-1;
@@ -2822,7 +2922,10 @@ td[data-label='Остаток'] strong {
 .oven-source > div {
   margin-top: 8px;
 }
-.oven-totals strong,
+.oven-totals > strong {
+  overflow-wrap: anywhere;
+}
+.oven-totals span strong,
 .oven-source > div strong {
   white-space: nowrap;
 }
@@ -3000,13 +3103,27 @@ td[data-label='Изменение'] {
     text-align: left;
   }
   .data-table[data-layout='stock'] td:nth-child(3) {
-    grid-area: 3/1;
+    grid-area: 2/2;
+    text-align: right;
   }
   .data-table[data-layout='stock'] td:nth-child(5) {
-    grid-area: 2/2/4/3;
-    text-align: right;
-    align-self: center;
+    grid-column: 1/-1;
   }
+  .batch-actions {
+    margin-top: 10px;
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+  }
+  .data-table[data-layout='stock'] .batch-actions a {
+    width: 100%;
+    padding-inline: 6px;
+  }
+  .data-table[data-layout='stock'] td:nth-child(3) a.cell-note {
+    display: flex;
+    margin-left: auto;
+  }
+
   .data-table[data-layout='stock'] td:first-child a {
     margin-top: -8px;
     text-decoration: none;
@@ -3072,13 +3189,16 @@ td[data-label='Изменение'] {
 }
 .draft-list li {
   position: relative;
-  padding: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  padding: 14px 16px;
   overflow-wrap: anywhere;
 }
 .draft-list li + li {
   border-top: 1px solid var(--border);
 }
-.draft-open > div:first-child {
+.draft-heading {
   display: flex;
   flex-wrap: wrap;
   gap: 6px 14px;
@@ -3091,38 +3211,30 @@ td[data-label='Изменение'] {
 .draft-list p {
   margin: 0;
 }
-.draft-open {
-  display: grid;
-  gap: 6px;
-  padding: 14px 42px 14px 16px;
-  color: var(--text);
-  text-decoration: none;
-  font-weight: 400;
+.draft-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 6px;
 }
 .draft-open::after {
-  content: '›';
+  content: '';
   position: absolute;
-  right: 16px;
-  top: 12px;
-  color: var(--muted);
-  font-size: 22px;
+  inset: 0;
 }
-.draft-tools {
-  position: absolute;
-  right: 8px;
-  bottom: 4px;
+.draft-tools .cancel-action {
+  position: relative;
 }
-.draft-list li:has(.draft-tools button) .draft-open > :last-child {
-  padding-right: 96px;
+@media (max-width: 767px) {
+  .draft-tools .button {
+    flex: 1 1 auto;
+  }
+  .draft-tools .button,
+  .draft-tools .cancel-action {
+    padding-inline: 10px;
+  }
 }
-.draft-tools button.cancel-action {
-  min-height: 44px;
-  padding: 0 10px;
-  background: transparent;
-  border: 0;
-  font-size: 14px;
-}
-.draft-open:hover,
+.draft-list li:has(.draft-open:hover),
 .section-drafts:hover {
   background: #f5f3ef;
 }
@@ -3164,4 +3276,80 @@ td[data-label='Изменение'] {
   .draft-toast {
     bottom: calc(78px + env(safe-area-inset-bottom));
   }
+}
+.pack-mode label {
+  padding-inline: 6px;
+  font-size: 14px;
+}
+.stock-line .pack-max {
+  min-height: 44px;
+  padding: 8px;
+  font-size: 14px;
+  align-self: end;
+}
+.pack-max span {
+  pointer-events: none;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.stock-line:has(.pack-mode) .line-weight {
+  grid-column: 1 / -1;
+  padding: 0;
+  line-height: 1.6;
+}
+@media (min-width: 768px) {
+  .stock-line:has(.pack-mode) > div:has(input[name^='plan-']) {
+    grid-column: 1;
+  }
+  .stock-line .pack-max {
+    grid-column: 2;
+  }
+}
+.tabs.delivery-switch {
+  justify-content: flex-start;
+  gap: 0 clamp(8px, 3vw, 20px);
+  flex-wrap: nowrap;
+}
+.delivery-switch button {
+  font-size: clamp(13px, 3.6vw, 14px);
+  gap: 5px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.delivery-switch strong {
+  min-width: 20px;
+  padding: 2px 5px;
+  background: var(--text);
+  color: var(--surface);
+  border-radius: 6px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.delivery-events summary {
+  padding-block: 12px;
+  min-height: 44px;
+  cursor: pointer;
+}
+.delivery-success,
+.shipment-detail .delivery-success {
+  color: var(--success);
+  font-size: 1rem;
+  font-weight: 600;
+  margin-block: 8px 16px;
+}
+.delivery-quick {
+  margin-top: 8px;
+  text-align: left;
+  color: var(--text);
+  white-space: normal;
+}
+.delivery-quick .form-actions {
+  display: grid;
+  gap: 8px;
+}
+.delivery-quick button {
+  width: 100%;
+  min-height: 44px;
+  font-size: 14px;
+  padding: 8px;
 }

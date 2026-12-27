@@ -227,7 +227,7 @@ function Balances({ stage }: { stage: keyof typeof titles }) {
           list={list}
           placeholder={
             packed
-              ? 'Название или артикул'
+              ? 'Товар или артикул'
               : warehouse
                 ? 'Название продукции'
                 : 'Название сырья'

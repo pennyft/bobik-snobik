@@ -1,3 +1,4 @@
+import { mass } from '../lib/draft-plan';
 import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import {
@@ -18,7 +19,6 @@ import {
 } from '../components/workspace';
 import { api, type Page, type Role } from '../lib/api';
 import { kg, weightInGrams } from '@bobik/shared/weight';
-import { mass } from './shipment';
 import { displayDate, operationLabel } from './inventory';
 import { message } from './access/forms';
 
@@ -50,7 +50,11 @@ const writeOff = {
   label: 'Списание',
   icon: MinusSquare,
 };
-const journal = { to: '/shipments', label: 'Все отгрузки', icon: History };
+const journal = {
+  to: '/shipments?view=all',
+  label: 'Все отгрузки',
+  icon: History,
+};
 function usePreview<T>(path: string) {
   const [revision, setRevision] = useState(0);
   const [state, setState] = useState<{
@@ -247,7 +251,7 @@ function Recent({ sales }: { sales: boolean }) {
     sales
       ? `/shipments?document=${encodeURIComponent(row.number)}`
       : `/admin/corrections?operationId=${row.operationId}`;
-  const target = sales ? '/shipments' : '/admin/corrections';
+  const target = sales ? '/shipments?view=all' : '/admin/corrections';
   const status = usePreview<Operation>(
     `${sales ? '/shipments' : '/admin/operations'}?sort=desc&pageSize=6${sales ? '' : '&activeOnly=true'}`,
   );

@@ -3,6 +3,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
@@ -16,6 +17,7 @@ import {
   useSearchParams,
 } from 'react-router';
 import {
+  ArrowLeft,
   ArrowRight,
   Ban,
   Check,
@@ -27,8 +29,9 @@ import {
   Plus,
 } from 'lucide-react';
 import { ChoiceField, SelectField } from './choices';
-import { DataTable, SectionHeading } from '../components/workspace';
+import { BatchBack, DataTable, SectionHeading } from '../components/workspace';
 import {
+  dryingSummary,
   kg,
   normalizeWeightInput,
   weightInGrams,
@@ -58,6 +61,7 @@ import {
   storageFailure,
   type Draft,
   type DraftFields,
+  type ReviewLine,
   type Option,
 } from '../lib/drafts';
 
@@ -72,6 +76,7 @@ import {
 } from '../lib/draft-plan';
 import { rawPath } from '../lib/offline-choices';
 export type Batch = {
+  inOven?: boolean;
   materialId?: string;
   productId?: string;
   productName?: string;
@@ -121,7 +126,10 @@ type Run = {
   inputs: (Trace & { material: string; weight: string })[];
   outputs: (Trace & { weight: string; productSnapshot: string })[];
 };
+type DryingResult = { name: string; input: string; output: string };
 type Posted = {
+  totals?: ReviewLine[];
+  drying?: DryingResult;
   writtenOffKind?: string | null;
   operationId: string;
   number: string;
@@ -134,10 +142,11 @@ type Posted = {
   }[];
 };
 type Intent = {
+  drying?: DryingResult;
   key: string;
   mode: PostingMode;
   body: object;
-  summary: string;
+  summary: string | ReviewLine[];
   productNames?: Record<string, string>;
   path?: string;
   uncertain?: boolean;
@@ -204,6 +213,32 @@ export const resultTitles: Record<PostingMode, string> = {
   'admin/operations': 'Документ задним числом',
   corrections: 'Корректировка',
 };
+const completed: Record<PostingMode, string> = {
+  receipts: 'Приёмка проведена',
+  production: 'Сырьё загружено в печь',
+  drying: 'Выгрузка проведена',
+  packing: 'Фасовка проведена',
+  'pack-write-offs': 'Брак списан',
+  shipments: 'Отгрузка проведена',
+  'write-offs': 'Списание проведено',
+  'admin/operations': 'Документ проведён',
+  corrections: 'Корректировка проведена',
+};
+function ReviewLines({ lines }: { lines: ReviewLine[] }) {
+  return (
+    <dl className="review-lines">
+      {lines.map(({ label, value, detail, total }, i) => (
+        <div key={i} data-total={total}>
+          <dt>{label}</dt>
+          <dd>
+            {detail && <span>{detail}</span>}
+            {value && <strong>{value}</strong>}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
 export const modeUrl = (mode: PostingMode) =>
   ({
     packing: '/packing/new',
@@ -287,6 +322,7 @@ function ResultActions({
                 : journalUrl[mode]
           }
         >
+          <ArrowLeft size={18} aria-hidden="true" />
           {raw ? 'К сырью' : product ? 'К высушенной продукции' : back}
         </Link>
       </div>
@@ -322,7 +358,16 @@ function ResultActions({
     </>
   );
 }
+type ListPosition = { page: number; search: string };
+type StockPosition = ListPosition & {
+  key: string;
+  top: number;
+  status?: string;
+  group?: string;
+  parent?: ListPosition;
+};
 const storage = createContext<{
+  position: { current: StockPosition | undefined };
   intent?: Intent;
   setIntent: (value?: Intent) => void;
   notifySaved: (path: string, target: string) => void;
@@ -336,6 +381,7 @@ export function InventoryState({
   draftAccess: ContextType<typeof DraftAccess>;
 }) {
   const [intent, setIntent] = useState<Intent>();
+  const position = useRef<StockPosition>(undefined);
   const items = useDrafts(draftAccess?.userId)?.items;
   const pending = items?.some((d) => !!d.pending);
   const [notice, show] = useState<{
@@ -374,6 +420,7 @@ export function InventoryState({
     <storage.Provider
       value={{
         intent,
+        position,
         setIntent,
         notifySaved: (path, target) =>
           show({ path, saved: Date.now(), target }),
@@ -429,7 +476,7 @@ export function PendingInventory() {
   return (
     intent?.uncertain && (
       <p className="pending-banner" role="status">
-        Проверяем статус операции.{' '}
+        Статус операции неизвестен.{' '}
         <Link to={intent.path ?? modeUrl(intent.mode)}>
           Вернуться к проверке
         </Link>
@@ -438,14 +485,46 @@ export function PendingInventory() {
   );
 }
 
+// Keep navigation state in this account only. Balances always reload from the API.
+export function useStockPosition() {
+  const { key, pathname } = useLocation();
+  const position = useContext(storage)?.position;
+  const [saved] = useState(() =>
+    position?.current?.key === key ? position.current : undefined,
+  );
+  const restored = useRef(false);
+  function remember(
+    list: ListPosition,
+    extra?: Pick<StockPosition, 'group' | 'parent' | 'status'>,
+  ) {
+    if (position)
+      position.current = {
+        key,
+        top: window.scrollY,
+        search: list.search,
+        page: list.page,
+        ...extra,
+      };
+  }
+  function restore() {
+    if (saved && !restored.current) {
+      restored.current = true;
+      window.scrollTo({ top: saved.top, behavior: 'instant' });
+    }
+  }
+  return { saved, remember, restore, state: { batchOrigin: pathname } };
+}
 export function Batches({
+  direct,
   kind,
   canPost,
 }: {
+  direct: boolean;
   kind: Batch['kind'];
   canPost: boolean;
 }) {
-  const [status, setStatus] = useState('');
+  const { saved } = useStockPosition();
+  const [status, setStatus] = useState(saved?.status ?? 'IN_STOCK');
   const raw = kind === 'RAW';
   return (
     <>
@@ -475,7 +554,7 @@ export function Batches({
         }
       />
       {raw ? (
-        <RawStock canPost={canPost} />
+        <RawStock direct={direct} canPost={canPost} />
       ) : (
         <div className="batch-filters">
           <SelectField
@@ -486,11 +565,11 @@ export function Batches({
               '': 'Все статусы',
               IN_STOCK: statuses.IN_STOCK,
               DEPLETED: statuses.DEPLETED,
-              SHIPPED: statuses.SHIPPED,
             }}
           />
           <BatchList
             canPost={canPost}
+            direct={direct}
             key={`${kind}:${status}`}
             kind={kind}
             status={status}
@@ -501,17 +580,36 @@ export function Batches({
   );
 }
 type Group = { id: string; name: string; quantity: string; count: number };
-function RawStock({ canPost }: { canPost: boolean }) {
+function RawStock({ canPost, direct }: { canPost: boolean; direct: boolean }) {
+  const { saved } = useStockPosition();
+  const [archive, setArchive] = useState(saved?.status === '');
   const [params] = useSearchParams();
   const list = useList<Group>(
-    '/raw-stock?search=' + encodeURIComponent(params.get('search') ?? ''),
+    `/raw-stock?includeZero=${archive}&search=` +
+      encodeURIComponent(params.get('search') ?? ''),
+    true,
+    undefined,
+    undefined,
+    saved?.parent,
   );
   return (
     <>
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={archive}
+          onChange={(e) => setArchive(e.target.checked)}
+        />
+        Показать израсходованные партии
+      </label>
       <ListControls list={list} placeholder="Сырьё или номер партии" />
       <div className="records material-list">
         {list.result?.items.map((row) => (
           <MaterialStock
+            direct={direct}
+            archive={archive}
+            parent={{ page: list.page, search: list.search }}
+            expanded={saved?.group === row.id}
             key={row.id}
             row={row}
             canPost={canPost}
@@ -524,21 +622,34 @@ function RawStock({ canPost }: { canPost: boolean }) {
   );
 }
 function MaterialStock({
+  parent,
+  expanded,
+  direct,
+  archive,
   row,
   canPost,
   search,
 }: {
+  direct: boolean;
+  archive: boolean;
+  parent: ListPosition;
+  expanded: boolean;
   row: Group;
   canPost: boolean;
   search: string;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(expanded);
   return (
     <details
+      open={open}
       className="record-editor"
       onToggle={(e) => setOpen(e.currentTarget.open)}
     >
-      <summary>
+      <summary
+        onPointerDown={(e) => (e.currentTarget.dataset.pointer = 'true')}
+        onBlur={(e) => delete e.currentTarget.dataset.pointer}
+        onKeyDown={(e) => delete e.currentTarget.dataset.pointer}
+      >
         <span>
           <strong>{row.name}</strong>
           <small className="record-meta">Партий: {row.count}</small>
@@ -551,30 +662,54 @@ function MaterialStock({
           canPost={canPost}
           kind="RAW"
           materialId={row.id}
+          parent={parent}
           search={search}
-          status=""
+          direct={direct}
+          status={archive ? '' : 'available'}
         />
       )}
     </details>
   );
 }
 function BatchList({
+  parent,
+  direct,
   canPost,
   kind,
   status,
   materialId,
   search = '',
 }: {
+  direct: boolean;
   search?: string;
   canPost: boolean;
   materialId?: string;
+  parent?: ListPosition;
   kind: Batch['kind'];
   status: string;
 }) {
   const navigate = useNavigate();
+  const { saved, remember, restore, state } = useStockPosition();
+  const actionPath = (batch: Batch) =>
+    kind === 'RAW'
+      ? '/production/new?batchId=' + batch.id
+      : '/packing/new?productId=' + batch.id;
+  const detailPath = (batch: Batch) => kindUrl(kind) + '/' + batch.id;
+  const target = (batch: Batch) =>
+    direct && canPost && weightInGrams(batch.quantity) > 0n
+      ? actionPath(batch)
+      : detailPath(batch);
   const list = useList<Batch>(
-    `/batches?kind=${kind}&sort=desc${search ? `&search=${encodeURIComponent(search)}` : ''}${materialId ? `&materialId=${materialId}` : ''}${status ? `&status=${status}` : ''}`,
+    `/batches?kind=${kind}&sort=desc${search ? `&search=${encodeURIComponent(search)}` : ''}${materialId ? `&materialId=${materialId}` : ''}${status === 'available' ? '&available=true' : status ? `&status=${status}` : ''}`,
+    true,
+    undefined,
+    undefined,
+    saved?.group === materialId ? saved : undefined,
   );
+  const save = () => remember(list, { status, group: materialId, parent });
+  useLayoutEffect(() => {
+    if (list.result && saved?.group === materialId) restore();
+  }, [list.result, materialId, restore, saved]);
   return (
     <>
       {(!materialId ||
@@ -589,7 +724,12 @@ function BatchList({
       )}
       <DataTable
         layout="stock"
-        onRowClick={(batch) => void navigate(kindUrl(kind) + '/' + batch.id)}
+        onRowClick={(batch) => {
+          save();
+          void navigate(target(batch), {
+            state: target(batch) === detailPath(batch) ? state : undefined,
+          });
+        }}
         label={kind === 'RAW' ? 'Партии сырья' : 'Сушёная продукция'}
         rows={list.result?.items ?? []}
         identify={(batch) => batch.id}
@@ -597,7 +737,11 @@ function BatchList({
           {
             label: kind === 'RAW' ? 'Партия' : 'Продукция',
             cell: (batch) => (
-              <Link to={`${kindUrl(kind)}/${batch.id}`}>
+              <Link
+                onClick={save}
+                state={target(batch) === detailPath(batch) ? state : undefined}
+                to={target(batch)}
+              >
                 {batch.kind === 'RAW' ? '№ ' + batch.number : batch.name}
               </Link>
             ),
@@ -606,9 +750,19 @@ function BatchList({
           {
             label: 'Статус',
             cell: (batch) => (
-              <span className="status-chip" data-status={batch.status}>
-                {statuses[batch.status]}
-              </span>
+              <>
+                <span className="status-chip" data-status={batch.status}>
+                  {statuses[batch.status]}
+                </span>
+                {batch.inOven && (
+                  <Link
+                    className="cell-note"
+                    to={'/production?batchId=' + batch.id}
+                  >
+                    Загрузки →
+                  </Link>
+                )}
+              </>
             ),
           },
           {
@@ -622,22 +776,30 @@ function BatchList({
                   label: 'Действие',
                   cell: (batch: Batch) =>
                     weightInGrams(batch.quantity) > 0n && (
-                      <Link
-                        className="row-go"
-                        to={
-                          kind === 'RAW'
-                            ? '/production/new?batchId=' + batch.id
-                            : '/packing/new?productId=' + batch.id
-                        }
-                        state={
-                          kind === 'PRODUCT'
-                            ? { fromList: '/product-batches' }
-                            : undefined
-                        }
-                      >
-                        {kind === 'RAW' ? 'В печь' : 'Фасовать'}{' '}
-                        <ArrowRight size={16} aria-hidden="true" />
-                      </Link>
+                      <div className="batch-actions">
+                        {direct && (
+                          <Link
+                            className="batch-more"
+                            onClick={save}
+                            state={state}
+                            to={detailPath(batch)}
+                          >
+                            Подробнее
+                          </Link>
+                        )}
+                        <Link
+                          className="row-go"
+                          to={actionPath(batch)}
+                          state={
+                            kind === 'PRODUCT'
+                              ? { fromList: '/product-batches' }
+                              : undefined
+                          }
+                        >
+                          {kind === 'RAW' ? 'В печь' : 'Фасовать'}{' '}
+                          <ArrowRight size={16} aria-hidden="true" />
+                        </Link>
+                      </div>
                     ),
                 },
               ]
@@ -661,6 +823,19 @@ export function BatchDetail({
   canReadShipments?: boolean;
 }) {
   const { id } = useParams();
+  const { pathname } = useLocation();
+  const back = (
+    <BatchBack
+      fallback={
+        pathname.startsWith('/raw-batches/')
+          ? '/raw-batches'
+          : '/product-batches'
+      }
+    />
+  );
+  useLayoutEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }, [id]);
   const [batch, setBatch] = useState<Detail>();
   const [error, setError] = useState('');
   const [revision, retry] = useState(0);
@@ -682,16 +857,23 @@ export function BatchDetail({
   if (error)
     return (
       <>
+        {back}
         <p className="error" role="alert">
           {error}
         </p>
         <button onClick={() => retry(revision + 1)}>Повторить</button>
       </>
     );
-  if (!batch) return <p role="status">Загрузка партии…</p>;
+  if (!batch)
+    return (
+      <>
+        {back}
+        <p role="status">Загрузка партии…</p>
+      </>
+    );
   return (
     <>
-      <Link to={kindUrl(batch.kind)}>К остаткам</Link>
+      {back}
       <SectionHeading
         title={
           batch.kind === 'RAW' ? batch.number + ' · ' + batch.name : batch.name
@@ -964,7 +1146,15 @@ function Runs({ filter, admin }: { filter: URLSearchParams; admin: boolean }) {
                   </li>
                 ))}
                 {row.dryingLoss && (
-                  <li className="cell-note">Усушка · {kg(row.dryingLoss)}</li>
+                  <li className="cell-note">
+                    Усушка ·{' '}
+                    <span className="numeric">{kg(row.dryingLoss)}</span>
+                    <br />
+                    {dryingSummary(
+                      row.inputs[0]?.weight,
+                      row.outputs[0]?.weight,
+                    )}
+                  </li>
                 )}
               </ul>
             ),
@@ -979,7 +1169,7 @@ function Runs({ filter, admin }: { filter: URLSearchParams; admin: boolean }) {
 function draftPlan(rows: Draft[], except?: string) {
   return { options: available(rows, except), used: reserved(rows, except) };
 }
-const Plan = createContext(draftPlan([]));
+export const Plan = createContext(draftPlan([]));
 export function Picker<T extends { id: string }>({
   path,
   label,
@@ -1126,6 +1316,20 @@ export function Picker<T extends { id: string }>({
         />
       </RequiredField>
       <input type="hidden" name={`${name}Label`} value={chosen?.title ?? ''} />
+      {name.startsWith('sku') &&
+        (['skuName', 'article', 'brand'] as const).map((key) => (
+          <input
+            key={key}
+            type="hidden"
+            name={name + key}
+            value={
+              chosen?.[key] ??
+              (fields.get(name) === chosen?.id
+                ? (fields.get(name + key) ?? '')
+                : '')
+            }
+          />
+        ))}
       {selected && local(selected.id) && (
         <small>Из черновика · сначала проведите исходный документ</small>
       )}
@@ -1275,7 +1479,7 @@ export function PostingForm({
   children: ReactNode;
   prepare: (
     values: FormData,
-  ) => Promise<Pick<Intent, 'body' | 'summary' | 'productNames'>>;
+  ) => Promise<Pick<Intent, 'body' | 'summary' | 'productNames' | 'drying'>>;
 }) {
   const context = useContext(storage);
   if (!context) throw new Error('Inventory state unavailable');
@@ -1351,7 +1555,7 @@ export function PostingForm({
           value.state === 'conflict'
             ? 'Требует исправления'
             : value.pending
-              ? 'Проверяем статус операции'
+              ? 'Статус операции неизвестен'
               : { savedAt: value.updatedAt },
         );
       })
@@ -1489,7 +1693,7 @@ export function PostingForm({
         state === 'conflict'
           ? 'Требует исправления'
           : state === 'pending'
-            ? 'Проверяем статус операции'
+            ? 'Статус операции неизвестен'
             : { savedAt },
       );
       return true;
@@ -1634,6 +1838,11 @@ export function PostingForm({
         .map(([, label]) => label);
       setPosted({
         ...result,
+        drying: intent.drying,
+        totals:
+          Array.isArray(intent.summary) && !intent.drying
+            ? intent.summary.filter((line) => line.total && line.value)
+            : undefined,
         writtenOffKind:
           mode === 'write-offs'
             ? new URLSearchParams(fields.current).get('batchKind')
@@ -1710,13 +1919,27 @@ export function PostingForm({
             </span>
             <div>
               <h1 tabIndex={-1} ref={success}>
-                Операция проведена
+                {resultTitle === 'Отмена документа'
+                  ? 'Документ отменён'
+                  : completed[mode]}
               </h1>
               <h2>
                 {resultTitle}: {posted.number}
               </h2>
             </div>
           </header>
+          {posted.totals?.length ? <ReviewLines lines={posted.totals} /> : null}
+          {posted.drying && (
+            <div className="oven-totals">
+              <strong>{posted.drying.name}</strong>
+              <span>
+                {kg(posted.drying.input)} → {kg(posted.drying.output)}
+              </span>
+              <span>
+                {dryingSummary(posted.drying.input, posted.drying.output)}
+              </span>
+            </div>
+          )}
           {posted.balances.length > 0 && (
             <>
               <h3>Остатки после операции</h3>
@@ -1863,7 +2086,7 @@ export function PostingForm({
                     }
                     if (mode === 'shipments' || mode === 'pack-write-offs')
                       await checkPackedSources(values);
-                    const { body, summary, productNames } =
+                    const { body, summary, productNames, drying } =
                       await prepare(values);
                     setError('');
                     setIntent({
@@ -1872,6 +2095,7 @@ export function PostingForm({
                       body,
                       summary,
                       productNames,
+                      drying,
                       path:
                         mode === 'corrections'
                           ? location.pathname + location.search
@@ -1941,7 +2165,9 @@ export function PostingForm({
         <section className="panel review-panel">
           <h2 ref={confirmation} tabIndex={-1}>
             {intent.uncertain
-              ? 'Проверяем статус операции'
+              ? busy
+                ? 'Проверяем статус операции'
+                : 'Статус операции неизвестен'
               : 'Подтвердите проведение'}
           </h2>
           <div
@@ -1949,23 +2175,28 @@ export function PostingForm({
               'document-comparison' + (mode === 'corrections' ? ' compare' : '')
             }
           >
-            {intent.summary.split('\n').map((line, i) => (
-              <div
-                key={i}
-                className={
-                  /^(Было:|→ Стало:|Итого|Причина:|Остатки)/.test(line)
-                    ? 'comparison-heading'
-                    : undefined
-                }
-              >
-                {line}{' '}
-              </div>
-            ))}
+            {Array.isArray(intent.summary) ? (
+              <ReviewLines lines={intent.summary} />
+            ) : (
+              intent.summary.split('\n').map((line, i) => (
+                <div
+                  key={i}
+                  className={
+                    /^(Было:|→ Стало:|Итого|Причина:|Остатки)/.test(line)
+                      ? 'comparison-heading'
+                      : undefined
+                  }
+                >
+                  {line}{' '}
+                </div>
+              ))
+            )}
           </div>
           {intent.uncertain && (
             <p>
-              Сначала проверим, был ли документ проведён. Повторно заполнять
-              форму не нужно.
+              {busy
+                ? 'Ждём ответ сервера.'
+                : 'Нажмите «Проверить результат». Повторно заполнять форму не нужно.'}
             </p>
           )}
           <div className="form-actions">
@@ -2348,18 +2579,32 @@ export function PostStock({ mode }: { mode: 'receipts' | 'production' }) {
                   kg(current.quantity),
               );
             items.push({ batchId, weight: qty });
-            summary.push(
-              'В печь: ' +
-                kg(qty) +
-                ' · ' +
-                current.name +
-                ' · партия ' +
-                current.number,
-            );
+            summary.push({
+              label: current.name,
+              detail: 'Партия ' + current.number,
+              value: kg(qty),
+            });
           }
           return {
             body: items.length === 1 ? items[0]! : { items },
-            summary: summary.join('\n'),
+            summary:
+              summary.length === 1
+                ? [{ ...summary[0]!, total: true }]
+                : [
+                    ...summary,
+                    {
+                      label: 'Всего в загрузке',
+                      value: kg(
+                        decimal(
+                          items.reduce(
+                            (sum, item) => sum + weightInGrams(item.weight),
+                            0n,
+                          ),
+                        ),
+                      ),
+                      total: true,
+                    },
+                  ],
           };
         }
         const first = weight(values, 'weight');
@@ -2372,7 +2617,15 @@ export function PostStock({ mode }: { mode: 'receipts' | 'production' }) {
             weight: first,
             batchNumber,
           },
-          summary: `Принять ${kg(first)} · ${field(values, 'materialLabel')}. Поставщик: ${field(values, 'supplierLabel')}. Партия ${batchNumber}`,
+          summary: [
+            {
+              label: field(values, 'materialLabel'),
+              detail: 'Партия ' + batchNumber,
+              value: kg(first),
+              total: true,
+            },
+            { label: 'Поставщик', detail: field(values, 'supplierLabel') },
+          ],
         };
       }}
     >

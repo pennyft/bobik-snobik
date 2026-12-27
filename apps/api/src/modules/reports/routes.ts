@@ -36,6 +36,17 @@ const reportResponse = z.object({
   metrics: z
     .array(z.object({ name: z.string(), weight: z.string() }))
     .optional(),
+  dryingByProduct: z.array(
+    z.object({
+      id: z.uuid(),
+      name: z.string(),
+      input: z.string(),
+      output: z.string(),
+      loss: z.string(),
+      values: z.array(z.string()),
+    }),
+  ),
+  dryingMetrics: z.array(z.object({ name: z.string(), value: z.string() })),
   groups: z.array(z.object({ name: z.string(), weight: z.string() })),
 });
 const exportsInProgress = new Set<string>();

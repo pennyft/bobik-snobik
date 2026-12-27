@@ -1,8 +1,9 @@
+import { mass } from '../lib/draft-plan';
 import { SelectField } from './choices';
 import { ScrapFields, usePreset } from './packing';
-import { ProductLines, checkShipment, mass, packingData } from './shipment';
+import { ProductLines, checkShipment, packingData } from './shipment';
 import { kg, productionWeightError, weightInGrams } from '@bobik/shared/weight';
-import { useContext, useEffect, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import { Link, Navigate, useSearchParams } from 'react-router';
 import { CalendarDays, ChevronDown, Plus, Truck } from 'lucide-react';
 import { DataTable, SectionHeading } from '../components/workspace';
@@ -420,7 +421,18 @@ export function ExpenseForm({
       prepare={async (values) => {
         if (kind === 'SHIPMENT') return checkShipment(values);
         const document = makeDocument(kind, values);
-        return { body: document.payload, summary: document.summary };
+        return {
+          body: document.payload,
+          summary: [
+            {
+              label: field(values, 'batchLabel'),
+              detail: values.has('isDefect') ? 'Списать как брак' : 'Списать',
+              value: kg(weight(values, 'weight')),
+              total: true,
+            },
+            { label: 'Причина', detail: field(values, 'reason').trim() },
+          ],
+        };
       }}
     >
       {kind === 'WRITE_OFF' ? (
@@ -855,7 +867,7 @@ function EditOriginal({ id, cancel }: { id: string; cancel: boolean }) {
             </p>
           )}
           {kind === 'PACKING' ? (
-            <ProductLines packing correction />
+            <ProductLines packing correction original={initial} />
           ) : kind === 'PACK_WRITE_OFF' ? (
             <ScrapFields />
           ) : kind === 'OVEN_LOAD' ? (
@@ -926,7 +938,13 @@ function EditOriginal({ id, cancel }: { id: string; cancel: boolean }) {
 }
 
 type BuyerFilter = { value: string; apply: (value: string) => void };
-function Period({ buyer }: { buyer?: BuyerFilter }) {
+function Period({
+  buyer,
+  search,
+}: {
+  buyer?: BuyerFilter;
+  search?: string | undefined;
+}) {
   const [params, setParams] = useSearchParams();
   return (
     <section className="panel period-filter">
@@ -939,6 +957,10 @@ function Period({ buyer }: { buyer?: BuyerFilter }) {
           if (from && to && from > to)
             throw new Error('Дата начала позже даты окончания');
           const next = new URLSearchParams(params);
+          if (search !== undefined) {
+            if (search) next.set('search', search);
+            else next.delete('search');
+          }
           for (const [key, value] of [
             ['dateFrom', from],
             ['dateTo', to],
@@ -982,24 +1004,39 @@ function Period({ buyer }: { buyer?: BuyerFilter }) {
   );
 }
 
-function usePath(base: string) {
+function shipmentStatus(params: URLSearchParams, shippingFirst: boolean) {
+  return (
+    params.get('status') ??
+    (shippingFirst && params.get('view') !== 'all' && !params.has('batchId')
+      ? 'SHIPPED'
+      : '')
+  );
+}
+function usePath(base: string, shippingFirst = false) {
   const [current] = useSearchParams();
   const params = new URLSearchParams(current);
   params.set('sort', 'desc');
   params.delete('document');
+  if (base === '/shipments') {
+    const status = shipmentStatus(params, shippingFirst);
+    if (status) params.set('status', status);
+    params.delete('view');
+  }
   return `${base}?${params}`;
 }
 export function DocumentHistory({
   admin,
   kind,
   canPost,
+  shippingFirst = false,
 }: {
   kind: 'shipments' | 'write-offs';
   admin: boolean;
   canPost: boolean;
+  shippingFirst?: boolean;
 }) {
   const [params] = useSearchParams();
-  const path = usePath(`/${kind}`);
+  const path = usePath(`/${kind}`, shippingFirst);
   const title = kind === 'shipments' ? 'Отгрузки' : 'Списания';
   return (
     <>
@@ -1040,7 +1077,12 @@ export function DocumentHistory({
       )}
       {kind === 'write-offs' && <Period />}
       {kind === 'shipments' ? (
-        <ShipmentRows admin={admin} path={path} key={path} />
+        <ShipmentRows
+          admin={admin}
+          shippingFirst={shippingFirst}
+          path={path}
+          key={path}
+        />
       ) : (
         <WriteOffRows admin={admin} key={path} path={path} />
       )}
@@ -1059,31 +1101,52 @@ function ReversalNote({ document }: { document?: { number: string } | null }) {
 export function ShipmentFilters({
   buyer,
   counts,
+  shippingFirst = false,
+  search,
 }: {
   buyer?: BuyerFilter;
   counts?: Record<string, number> | undefined;
+  shippingFirst?: boolean;
+  search?: string;
 }) {
   const [params, setParams] = useSearchParams();
+  const active = shipmentStatus(params, shippingFirst);
+  const tabs = shippingFirst
+    ? { ...deliveryLabels, '': 'Все' }
+    : { '': 'Все', ...deliveryLabels };
   return (
     <>
       <div
-        className="tabs shipment-tabs"
+        className={
+          shippingFirst
+            ? 'tabs shipment-tabs delivery-switch'
+            : 'tabs shipment-tabs'
+        }
         role="group"
         aria-label="Статус доставки"
       >
-        {Object.entries({ '': 'Все', ...deliveryLabels }).map(([id, label]) => (
+        {Object.entries(tabs).map(([id, label]) => (
           <button
             key={id}
             type="button"
-            aria-pressed={(params.get('status') ?? '') === id}
+            aria-pressed={active === id}
             onClick={() => {
               const next = new URLSearchParams(params);
               if (id) next.set('status', id);
               else next.delete('status');
+              if (shippingFirst && !id) next.set('view', 'all');
+              else next.delete('view');
+              if (search !== undefined) {
+                if (search) next.set('search', search);
+                else next.delete('search');
+              }
               setParams(next);
             }}
           >
             {label}
+            {shippingFirst && id === 'SHIPPED' && (
+              <strong>{counts?.SHIPPED ?? '—'}</strong>
+            )}
             {buyer && (
               <strong>
                 {counts
@@ -1114,23 +1177,43 @@ export function ShipmentFilters({
           </span>
           <ChevronDown size={16} aria-hidden="true" />
         </summary>
-        <Period buyer={buyer} />
+        <Period buyer={buyer} search={search} />
       </details>
     </>
   );
 }
-function ShipmentRows({ admin, path }: { admin: boolean; path: string }) {
+function ShipmentRows({
+  admin,
+  path,
+  shippingFirst,
+}: {
+  admin: boolean;
+  path: string;
+  shippingFirst: boolean;
+}) {
   const [params, setParams] = useSearchParams();
   const selected = params.get('document');
   const [confirmed, setConfirmed] = useState<string>();
-  const list = useList<Shipment>(
-    selected
-      ? '/shipments?sort=desc&search=' + encodeURIComponent(selected)
-      : path,
+  const [deliveredNumber, setDeliveredNumber] = useState<string>();
+  const [confirming, setConfirming] = useState<Shipment>();
+  const [delivering, setDelivering] = useState(false);
+  const history = useList<Shipment>(path, !selected);
+  const currentPage = useRef(history.result);
+  useEffect(() => {
+    currentPage.current = history.result;
+  }, [history.result]);
+  const detail = useList<Shipment>(
+    '/shipments?sort=desc&search=' + encodeURIComponent(selected ?? ''),
+    Boolean(selected),
   );
+  const list = selected ? detail : history;
+  const totals = history.result as
+    | (typeof history.result & { counts?: Record<string, number> })
+    | undefined;
   const select = (id: string) => {
     const next = new URLSearchParams(params);
     setConfirmed(undefined);
+    setDeliveredNumber(undefined);
     if (id) next.set('document', id);
     else next.delete('document');
     setParams(next, { replace: !id });
@@ -1164,8 +1247,13 @@ function ShipmentRows({ admin, path }: { admin: boolean; path: string }) {
   if (row)
     return (
       <>
-        {!justDelivered && back}
+        {back}
         <section className="panel shipment-detail">
+          {justDelivered && (
+            <p className="delivery-success" role="status">
+              Доставка подтверждена
+            </p>
+          )}
           <h2>
             {row.number} · {deliveryLabels[row.status]}
           </h2>
@@ -1203,16 +1291,18 @@ function ShipmentRows({ admin, path }: { admin: boolean; path: string }) {
               : 'Архивная отгрузка · списана сушёная масса'}
           </p>
           <h3>Итого {shipmentWeight(row)}</h3>
-          <h3>История доставки</h3>
-          <p>
-            Отгружено · {stampTime(row.createdAt)} · {row.actor}
-          </p>
-          {row.delivery.map((e) => (
-            <p key={e.id}>
-              {actionLabels[e.action]} · {stampTime(e.at)} · {e.actor}
-              {e.reason && ' · ' + e.reason}
+          <details className="delivery-events" open={admin}>
+            <summary>История доставки</summary>
+            <p>
+              Отгружено · {stampTime(row.createdAt)} · {row.actor}
             </p>
-          ))}
+            {row.delivery.map((e) => (
+              <p key={e.id}>
+                {actionLabels[e.action]} · {stampTime(e.at)} · {e.actor}
+                {e.reason && ' · ' + e.reason}
+              </p>
+            ))}
+          </details>
           {row.reversedBy ? (
             <p>Сторнировано: {row.reversedBy.number}</p>
           ) : (
@@ -1226,7 +1316,11 @@ function ShipmentRows({ admin, path }: { admin: boolean; path: string }) {
                   >
                     К ожидающим доставки
                   </Link>
-                  <Link className="button secondary" replace to="/shipments">
+                  <Link
+                    className="button secondary"
+                    replace
+                    to={shippingFirst ? '/shipments?view=all' : '/shipments'}
+                  >
                     Ко всем отгрузкам
                   </Link>
                 </div>
@@ -1234,6 +1328,10 @@ function ShipmentRows({ admin, path }: { admin: boolean; path: string }) {
               <Delivery
                 row={row}
                 admin={admin}
+                active={confirming === row}
+                disabled={delivering}
+                onBusy={setDelivering}
+                onChange={setConfirming}
                 reload={() => {
                   setConfirmed(row.operationId);
                   list.reload();
@@ -1249,8 +1347,17 @@ function ShipmentRows({ admin, path }: { admin: boolean; path: string }) {
     );
   return (
     <>
-      <ShipmentFilters />
-      <ListControls list={list} placeholder="Номер отгрузки или покупатель" />
+      <ShipmentFilters
+        shippingFirst={shippingFirst}
+        counts={totals?.counts}
+        search={list.search}
+      />
+      <ListControls list={list} placeholder="Номер или покупатель" />
+      {deliveredNumber && (
+        <p className="delivery-success" role="status">
+          Доставка подтверждена · {deliveredNumber}
+        </p>
+      )}
       <DataTable
         layout="shipment"
         label="История отгрузок"
@@ -1294,7 +1401,47 @@ function ShipmentRows({ admin, path }: { admin: boolean; path: string }) {
               </span>
             ),
           },
-          { label: 'Сотрудник', cell: (r) => r.actor },
+          {
+            label: 'Сотрудник',
+            cell: (r) => (
+              <>
+                {r.actor}
+                {shippingFirst && !r.reversedBy && r.status === 'SHIPPED' && (
+                  <div
+                    className="delivery-quick"
+                    onClick={(event) => event.stopPropagation()}
+                  >
+                    <Delivery
+                      row={r}
+                      admin={admin}
+                      active={confirming === r}
+                      disabled={delivering}
+                      onBusy={setDelivering}
+                      onChange={(next) => {
+                        setConfirming(next);
+                        setDeliveredNumber(undefined);
+                      }}
+                      reload={() => {
+                        // A response for a previous search must not change the current page.
+                        if (currentPage.current !== list.result) {
+                          history.reload();
+                          return;
+                        }
+                        setDeliveredNumber(r.number);
+                        if (
+                          list.page > 1 &&
+                          list.result?.items.length === 1 &&
+                          shipmentStatus(params, shippingFirst) === 'SHIPPED'
+                        )
+                          list.setPage(list.page - 1);
+                        else list.reload();
+                      }}
+                    />
+                  </div>
+                )}
+              </>
+            ),
+          },
         ]}
       />
       <ListPagination list={list} />
@@ -1307,13 +1454,20 @@ function Delivery({
   row,
   admin,
   reload,
+  onChange,
+  disabled,
+  active,
+  onBusy,
 }: {
   row: Shipment;
   admin: boolean;
   reload: () => void;
+  onChange: (next: Shipment | undefined) => void;
+  disabled: boolean;
+  active: boolean;
+  onBusy: (busy: boolean) => void;
 }) {
   const access = useContext(DraftAccess);
-  const [confirm, setConfirm] = useState(false);
   const delivered = row.status === 'DELIVERED';
   if (delivered && !admin) return null;
   if (!access?.online)
@@ -1321,12 +1475,13 @@ function Delivery({
   const label = delivered
     ? 'Снять подтверждение доставки'
     : 'Подтвердить доставку';
-  if (!confirm)
+  if (!active)
     return (
       <button
         type="button"
+        disabled={disabled}
         className={delivered ? 'cancel-action' : undefined}
-        onClick={() => setConfirm(true)}
+        onClick={() => onChange(row)}
       >
         {label}
       </button>
@@ -1339,25 +1494,32 @@ function Delivery({
         <button
           className="cancel-action"
           type="button"
-          onClick={() => setConfirm(false)}
+          onClick={() => onChange(undefined)}
         >
           Отмена
         </button>
       }
       action={async (values) => {
-        await api(
-          '/shipments/' + row.operationId + '/delivery',
-          'POST',
-          {
-            status: delivered ? 'SHIPPED' : 'DELIVERED',
-            revision: row.delivery.length,
-            ...(delivered ? { reason: requiredReason(values, 'reason') } : {}),
-          },
-          undefined,
-          access.userId,
-        );
-        setConfirm(false);
-        reload();
+        onBusy(true);
+        try {
+          await api(
+            '/shipments/' + row.operationId + '/delivery',
+            'POST',
+            {
+              status: delivered ? 'SHIPPED' : 'DELIVERED',
+              revision: row.delivery.length,
+              ...(delivered
+                ? { reason: requiredReason(values, 'reason') }
+                : {}),
+            },
+            undefined,
+            access.userId,
+          );
+          onChange(undefined);
+          reload();
+        } finally {
+          onBusy(false);
+        }
       }}
     >
       <p>

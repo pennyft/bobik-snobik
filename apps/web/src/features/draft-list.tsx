@@ -1,4 +1,5 @@
 import { useContext, useState } from 'react';
+import { ArrowRight, Trash2 } from 'lucide-react';
 import { Link } from 'react-router';
 import { SectionHeading } from '../components/workspace';
 import { DraftAccess, clearDraft, useDrafts, type Draft } from '../lib/drafts';
@@ -96,51 +97,48 @@ export function DraftList({ paths }: { paths: string[][] }) {
           {ordered.map((d) => {
             const dependencies = parents(d);
             const used = linked.has(d.id);
+            const action = d.pending ? 'Проверить результат' : 'Открыть';
             return (
               <li key={d.id}>
-                <Link
-                  className="draft-open"
-                  to={draftUrl(d)}
-                  aria-label={
-                    (d.pending ? 'Проверить результат' : 'Открыть') +
-                    ' · ' +
-                    resultTitles[modeOf(d)]
-                  }
-                >
-                  <div>
-                    <strong>{resultTitles[modeOf(d)]}</strong>{' '}
-                    <small>
-                      {new Date(d.updatedAt).toLocaleString('ru-RU', {
-                        dateStyle: 'short',
-                        timeStyle: 'short',
-                      })}
+                <div className="draft-heading">
+                  <strong>{resultTitles[modeOf(d)]}</strong>{' '}
+                  <small>
+                    {new Date(d.updatedAt).toLocaleString('ru-RU', {
+                      dateStyle: 'short',
+                      timeStyle: 'short',
+                    })}
+                  </small>
+                </div>
+                <p>{description(d)}</p>
+                {d.pending ? (
+                  <strong>Результат операции неизвестен</strong>
+                ) : d.state === 'conflict' || modeOf(d) === 'corrections' ? (
+                  <strong>Нужно проверить данные</strong>
+                ) : !dependencies.length && !filledDraft(d) ? (
+                  <small>Заполните недостающие данные</small>
+                ) : null}
+                {dependencies.map((id) => {
+                  const source = byId.get(id);
+                  return (
+                    <small key={id}>
+                      {source
+                        ? 'Сначала проведите документ «' +
+                          resultTitles[modeOf(source)] +
+                          '»'
+                        : 'Исходный документ недоступен'}
                     </small>
-                  </div>
-                  <p>{description(d)}</p>
-                  {d.pending ? (
-                    <strong>Результат неизвестен · Проверить</strong>
-                  ) : d.state === 'conflict' || modeOf(d) === 'corrections' ? (
-                    <strong>Нужно проверить данные</strong>
-                  ) : !dependencies.length ? (
-                    <small>
-                      {filledDraft(d) ? 'К проверке' : 'Заполнить данные'}
-                    </small>
-                  ) : null}
-                  {dependencies.map((id) => {
-                    const source = byId.get(id);
-                    return (
-                      <small key={id}>
-                        {source
-                          ? 'Сначала проведите документ «' +
-                            resultTitles[modeOf(source)] +
-                            '»'
-                          : 'Исходный документ недоступен'}
-                      </small>
-                    );
-                  })}
-                </Link>
-                {!d.pending && !used && (
-                  <div className="draft-tools">
+                  );
+                })}
+                <div className="draft-tools">
+                  <Link
+                    className="button draft-open"
+                    to={draftUrl(d)}
+                    aria-label={action + ' · ' + resultTitles[modeOf(d)]}
+                  >
+                    {action}
+                    <ArrowRight size={16} aria-hidden="true" />
+                  </Link>
+                  {!d.pending && !used && (
                     <button
                       type="button"
                       className="cancel-action"
@@ -157,10 +155,11 @@ export function DraftList({ paths }: { paths: string[][] }) {
                         }
                       }}
                     >
+                      <Trash2 size={16} aria-hidden="true" />
                       Удалить
                     </button>
-                  </div>
-                )}
+                  )}
+                </div>
               </li>
             );
           })}
