@@ -171,7 +171,9 @@ function DeliveryLinks() {
       <h2>Доставка</h2>
       <Link to="/shipments?status=SHIPPED">
         <span>Ждут подтверждения</span>
-        {pending.total !== undefined && <strong>{pending.total}</strong>}
+        {pending.total !== undefined && (
+          <strong data-pending={pending.total > 0}>{pending.total}</strong>
+        )}
         <ArrowRight size={17} aria-hidden="true" />
       </Link>
       <Link to="/shipments?status=DELIVERED">
@@ -348,13 +350,15 @@ export function Dashboard({ role }: { role: Role }) {
         ))}
       </div>
       {role === 'S' ? (
-        <section className="dashboard-panel warehouse-home">
-          <div>
+        <div className="warehouse-home shipping-summary">
+          <section className="dashboard-panel">
             <h2>К отгрузке</h2>
             <PackedStockLine />
-          </div>
-          <DeliveryLinks />
-        </section>
+          </section>
+          <section className="dashboard-panel">
+            <DeliveryLinks />
+          </section>
+        </div>
       ) : (
         <Warehouse showDelivery={role === 'A'} />
       )}

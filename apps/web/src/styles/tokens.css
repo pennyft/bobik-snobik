@@ -292,6 +292,13 @@ img {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 32px;
 }
+.warehouse-home.shipping-summary {
+  gap: 16px;
+}
+.shipping-summary .delivery-links strong[data-pending='true'] {
+  background: #f6e8c8;
+  color: #724a0c;
+}
 .warehouse-home h2 {
   margin: 8px 0 10px;
 }
