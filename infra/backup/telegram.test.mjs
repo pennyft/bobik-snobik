@@ -46,6 +46,7 @@ async function fixture(t) {
         metrics: {
           readyAt: Date.now(),
           ledgerAt: Date.now(),
+          cpuPct: 32,
           freeMemoryPct: 61,
           backupHours: 1,
         },
@@ -169,6 +170,10 @@ test('Scheduled delivery failure keeps the external copy and reports the fallbac
   await tick(config, state);
   assert.equal(events.length, 1);
   assert.match(events[0].data.text, /доставка не подтверждена/i);
+  config.call = call;
+  state.recipients[chat].attempt = 0;
+  await tick(config, state);
+  assert.equal(events.at(-1).method, 'sendDocument');
   assert.deepEqual(await readFile(file), bytes);
 });
 test('Service health, alarm deduplication, recovery and offline Telegram', async (t) => {
@@ -176,6 +181,8 @@ test('Service health, alarm deduplication, recovery and offline Telegram', async
   for (const text of ['/status', '/server', '/health'])
     await command(config, msg(text));
   assert.match(events[0].data.text, /PostgreSQL: OK/);
+  assert.match(events[1].data.text, /CPU: 32%/);
+  assert.match(events[0].data.text, /нет подтверждённой копии/);
   assert.match(events[1].data.text, /61%/);
   assert.match(events[2].data.text, /Сверка журнала: OK/);
   const state = {};
@@ -257,4 +264,21 @@ test('An unreachable owner does not block other backup requests', async (t) => {
   config.call = async () => {};
   await command(config, msg('/backup', 456));
   assert.equal(JSON.parse(await readFile(path, 'utf8')).chat, 456);
+});
+
+test('Five-minute snapshots stay fresh and scheduled failures are visible', async (t) => {
+  const { config, events, dir } = await fixture(t);
+  const file = join(dir, '.monitor.json');
+  const snapshot = JSON.parse(await readFile(file, 'utf8'));
+  snapshot.time -= 6 * 60000;
+  await writeFile(file, JSON.stringify(snapshot));
+  await writeFile(join(dir, '.daily-failed.json'), 'true');
+  await command(config, msg('/health'));
+  assert.match(events.at(-1).data.text, /Ошибка ежедневного резервирования/);
+  await command(config, msg('/server'));
+  assert.match(events.at(-1).data.text, /CPU: 32%/);
+  snapshot.time -= 5 * 60000;
+  await writeFile(file, JSON.stringify(snapshot));
+  await command(config, msg('/status'));
+  assert.match(events.at(-1).data.text, /Нет свежих данных/);
 });

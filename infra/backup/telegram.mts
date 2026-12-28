@@ -32,6 +32,8 @@ const labels: Record<string, string> = {
   ledger: 'Сверка журнала',
   memory: 'Память',
   cpu: 'CPU',
+  daily: 'Ошибка ежедневного резервирования',
+  cloud: 'Ошибка выгрузки в Google Drive',
   load: 'Нагрузка',
 };
 const help =
@@ -62,9 +64,14 @@ type Snapshot = {
   alarms: string[];
   metrics: Record<string, number | boolean>;
 };
-type Recipient = { alarms?: string[]; sent?: string; attempt?: number };
+type Recipient = {
+  alarms?: string[];
+  sent?: string;
+  oversized?: string;
+  attempt?: number;
+};
 type State = { offset?: number; recipients?: Record<number, Recipient> };
-type Site = { web: boolean; certificate: boolean };
+type Site = { web: boolean; certificate: boolean | null };
 type Config = {
   queue: string;
   dir: string;
@@ -98,7 +105,12 @@ export function telegram(token: string, request = fetch): Call {
 function checkSite(domain: string): Promise<Site> {
   return new Promise((resolve) => {
     const req = get(
-      { hostname: domain, path: '/', signal: AbortSignal.timeout(6000) },
+      {
+        hostname: domain,
+        path: '/',
+        agent: false,
+        signal: AbortSignal.timeout(6000),
+      },
       (res) => {
         const socket = res.socket;
         const expires =
@@ -109,11 +121,18 @@ function checkSite(domain: string): Promise<Site> {
         res.resume();
         resolve({
           web: res.statusCode === 200,
-          certificate: expires - Date.now() > 14 * 86400000,
+          certificate: Number.isFinite(expires)
+            ? expires - Date.now() > 14 * 86400000
+            : null,
         });
       },
     );
-    req.on('error', () => resolve({ web: false, certificate: false }));
+    req.on('error', (error: NodeJS.ErrnoException) => {
+      const invalidCertificate = /CERT|SELF_SIGNED|ISSUER|VERIFY_LEAF/.test(
+        error.code ?? '',
+      );
+      resolve({ web: false, certificate: invalidCertificate ? false : null });
+    });
   });
 }
 async function json<T>(file: string) {
@@ -195,10 +214,17 @@ async function inspect(c: Config) {
   const fresh =
     snapshot &&
     Date.now() - snapshot.time >= 0 &&
-    Date.now() - snapshot.time < 180000;
+    Date.now() - snapshot.time < 10 * 60000;
   const warnings = fresh ? [...snapshot.alarms] : ['monitor'];
+  const cloud = await json<number>(join(c.dir, '.cloud-success.json')).catch(
+    () => undefined,
+  );
+  for (const job of ['daily', 'cloud']) {
+    if (await json<boolean>(join(c.dir, '.' + job + '-failed.json')))
+      warnings.push(job);
+  }
   if (!site.web) warnings.push('web');
-  if (!site.certificate) warnings.push('certificate');
+  if (site.certificate === false) warnings.push('certificate');
   const m = fresh ? snapshot.metrics : {};
   const metric = (name: string, unit = '%') =>
     typeof m[name] === 'number' ? m[name] + unit : 'нет данных';
@@ -224,7 +250,9 @@ async function inspect(c: Config) {
       'Веб: ' +
       status('web') +
       ' · HTTPS: ' +
-      status('certificate') +
+      (site.certificate === null
+        ? 'не удалось проверить'
+        : status('certificate')) +
       '\n' +
       (fresh
         ? 'API: ' +
@@ -239,6 +267,10 @@ async function inspect(c: Config) {
           metric('backupHours', ' ч назад') +
           ')'
         : 'Нет свежих данных мониторинга') +
+      '\nНезависимый облачный архив: ' +
+      (cloud
+        ? 'Google Drive · последняя выгрузка ' + when(cloud)
+        : 'нет подтверждённой копии') +
       '\nБот: доступен',
     health:
       'Проверки: ' +
@@ -268,7 +300,7 @@ async function send(c: Config, chat: number, text: string) {
 async function deliver(c: Config, chat: number, entry: Archive) {
   if (!c.ids.includes(chat)) return;
   const path = join(c.dir, entry.name);
-  const fallback = 'Внешний носитель: BACKUP_DIR/' + entry.name;
+  const fallback = 'Архив сохранён в BACKUP_DIR/' + entry.name;
   if (entry.size > 49000000)
     return send(c, chat, 'Файл превышает лимит отправки. ' + fallback);
   const file = await open(
@@ -298,6 +330,7 @@ async function deliver(c: Config, chat: number, entry: Archive) {
   form.set('document', new Blob([bytes]), entry.name);
   try {
     await c.call('sendDocument', form);
+    return true;
   } catch {
     await send(c, chat, 'Доставка не подтверждена. ' + fallback);
   }
@@ -445,11 +478,12 @@ export async function tick(c: Config, state: State) {
       if (
         latest &&
         latest.name !== recipient.sent &&
+        latest.name !== recipient.oversized &&
         Date.now() - (recipient.attempt ?? 0) > 300000
       ) {
         recipient.attempt = Date.now();
-        await deliver(c, id, latest);
-        recipient.sent = latest.name;
+        if (await deliver(c, id, latest)) recipient.sent = latest.name;
+        else if (latest.size > 49000000) recipient.oversized = latest.name;
       }
     } catch {
       failed = true;

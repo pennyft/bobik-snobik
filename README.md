@@ -62,7 +62,7 @@ pnpm --filter @bobik/api db:import "/path/to/imports" --apply
 
 Linux, Docker Compose v2, отдельный каталог без локального `.env` и `COMPOSE_PROJECT_NAME`, согласованное окно обслуживания. Проверьте подсеть `172.30.0.0/24`, DNS, доверенный HTTPS и возможность продления сертификата. Только Caddy публикует TCP 80/443. Для работы без внешнего интернета нужен локальный DNS с тем же доменом. Внешний доступ согласуйте отдельно.
 
-Экспортируйте `DOMAIN` (имя хоста), `BOBIK_ROOT` (корень проекта), `SECRETS_DIR` (вне Git), `BACKUP_DIR` (точка монтирования отдельного носителя), `DATA_DISK_PROBE` (пустой каталог на разделе данных PostgreSQL). Пути абсолютные. Файлы без BOM, по одному присваиванию на строку в env-файлах. Ограничьте доступ, проверьте чтение из контейнеров и запись копий для UID 1000.
+Экспортируйте `DOMAIN` (имя хоста), `BOBIK_ROOT` (корень проекта), `SECRETS_DIR` (вне Git), `BACKUP_DIR` (выделенный каталог согласно режиму хранения), `DATA_DISK_PROBE` (пустой каталог на разделе данных PostgreSQL). Пути абсолютные. Файлы без BOM, по одному присваиванию на строку в env-файлах. Ограничьте доступ, проверьте чтение из контейнеров и запись копий для UID 1000.
 
 | Файл в `SECRETS_DIR` | Содержимое |
 |---|---|
@@ -108,12 +108,41 @@ curl -fsS "https://$DOMAIN/health/ready"
 
 ## Резервирование и восстановление
 
-Передайте планировщику переменные развёртывания. Пример для cron на хосте, время сервера.
+Обновление работающего VPS выполняйте после публикации проверенного коммита. Запускайте от root. Файл /etc/bobik/deploy.env должен принадлежать root и содержать совместимые с sh присваивания. Сначала убедитесь, что последняя копия доступна вне VPS.
 
-```cron
-15 1 * * * flock -n /run/lock/bobik-backup sh "$BOBIK_ROOT/infra/backup/scheduled.sh" daily
-*/5 * * * * flock -n /run/lock/bobik-monitor sh "$BOBIK_ROOT/infra/backup/scheduled.sh" monitor
+```sh
+set -eu
+set -a
+. /etc/bobik/deploy.env
+set +a
+cd "$BOBIK_ROOT"
+git pull --ff-only
+docker compose -f compose.production.yaml --profile maintenance --profile telegram build ops telegram
+docker compose -f compose.production.yaml --profile telegram up -d --no-deps telegram
 ```
+
+По умолчанию BACKUP_STORAGE_MODE=mount требует отдельную точку монтирования. Для одного диска укажите BACKUP_STORAGE_MODE=local-telegram в /etc/bobik/deploy.env. Используйте существующий выделенный каталог копий, доступный UID 1000. Подтвердите его назначение командой `touch "$BACKUP_DIR/.bobik-local-backups"`. При отказе диска восстановление требует доставленной копии и отдельно сохранённого ключа.
+
+На Ubuntu cron использует часовой пояс хоста. Следующие команды проверяют UTC и устанавливают расписание в /etc/cron.d/bobik-ops. Удалите дубли этих заданий из прежнего crontab. Заново загрузите deploy.env после изменения.
+
+```sh
+set -eu
+test "$(timedatectl show -p Timezone --value)" = Etc/UTC || test "$(timedatectl show -p Timezone --value)" = UTC
+cat >/etc/cron.d/bobik-ops <<'CRON'
+SHELL=/bin/sh
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+15 1 * * * root set -ae; . /etc/bobik/deploy.env; exec flock -n /run/lock/bobik-backup sh "$BOBIK_ROOT/infra/backup/scheduled.sh" daily
+*/5 * * * * root set -ae; . /etc/bobik/deploy.env; exec flock -n /run/lock/bobik-monitor sh "$BOBIK_ROOT/infra/backup/scheduled.sh" monitor
+* * * * * root set -ae; . /etc/bobik/deploy.env; exec flock -n /run/lock/bobik-telegram sh "$BOBIK_ROOT/infra/backup/scheduled.sh" telegram
+45 2 1 * * root set -ae; . /etc/bobik/deploy.env; exec sh "$BOBIK_ROOT/infra/backup/scheduled.sh" cloud
+CRON
+chmod 0644 /etc/cron.d/bobik-ops
+systemctl is-active cron
+```
+
+Для Google Drive после авторизации настройте rclone для пользователя cron, установите jq и добавьте RCLONE_DEST вида gdrive:bobik в deploy.env. До авторизации оставьте значение пустым. Команда cloud копирует последний зашифрованный архив и его манифест. Проверьте первый запуск вручную. /status показывает дату последней успешной выгрузки или отсутствие подтверждённого облачного архива. Ошибки daily и cloud видны боту при доступном каталоге копий.
+
+Мониторинг записывает snapshot каждые 5 минут, бот считает его устаревшим через 10 минут. CPU появляется после второго замера. Для приёмки выполните monitor и daily, проверьте /status, /health, /server и получение файла обоими владельцами. Проверьте /backup и /backups. Оповещение при полном отказе сервера требует внешнего мониторинга.
 
 `daily` создаёт зашифрованный дамп, сверяет журнал и ротирует копии (7 дневных и 4 недельные). Для внеплановой копии запустите `sh "$BOBIK_ROOT/infra/backup/scheduled.sh" daily` без пересечения с расписанием. Подключите оповещения о пропуске задания, ненулевом коде и JSON-авариях `monitor`. Контролируйте доступность API, outbox, возраст копии, диски, снаружи — HTTPS и срок сертификата.
 
@@ -132,10 +161,6 @@ PGDATABASE=bobik_restore_trial node infra/backup/backup.mjs check
 
 Создайте бота командой `/newbot` в @BotFather. До запуска проверьте числовые ID владельцев в личных сообщениях боту через getUpdates. Вне Git подготовьте `$SECRETS_DIR/telegram.env` (UID 1000, режим 0400) с `TELEGRAM_BOT_TOKEN` и `TELEGRAM_ALLOWED_IDS` (ID через запятую). Не передавайте токен в командной строке или логах. Задайте для Compose и cron `BOT_QUEUE` — абсолютный путь к отдельной локальной папке (UID 1000, 0700).
 
-`bobik_compose --profile telegram up -d --build telegram` запускает опрос без входящего порта. Сохраните ежедневное резервирование и добавьте в cron хоста обработку запросов.
+`bobik_compose --profile telegram up -d --build telegram` запускает опрос без входящего порта. Расписание обработки запросов приведено выше.
 
-```cron
-* * * * * flock -n /run/lock/bobik-telegram sh "$BOBIK_ROOT/infra/backup/scheduled.sh" telegram
-```
-
-В личном чате используйте `/help`, `/status`, `/health`, `/server`, `/backup`, `/backups`. Для получения копии укажите идентификатор после `/backups`. На обработку запроса планировщиком отведите до минуты плюс время выполнения. Отправляются только зашифрованные копии до 49 000 000 байт. Большие файлы забирайте из внешнего хранилища. Храните ключ отдельно. Для обнаружения полного отказа VPS нужен независимый мониторинг. Для отключения выполните `bobik_compose --profile telegram stop telegram` и уберите только строку cron для Telegram.
+В личном чате используйте `/help`, `/status`, `/health`, `/server`, `/backup`, `/backups`. Для получения копии укажите идентификатор после `/backups`. На обработку запроса планировщиком отведите до минуты плюс время выполнения. Отправляются только зашифрованные копии до 49 000 000 байт. Для больших файлов организуйте отдельную внешнюю доставку из BACKUP_DIR. Храните ключ отдельно. Для обнаружения полного отказа VPS нужен независимый мониторинг. Для отключения выполните `bobik_compose --profile telegram stop telegram` и уберите только строку cron для Telegram.
