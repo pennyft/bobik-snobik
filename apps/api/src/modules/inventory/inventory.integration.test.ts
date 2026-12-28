@@ -3056,6 +3056,9 @@ it('сводка руководителя объединяет партии, у�
         weight,
         lastAddedAt,
         ...packs,
+        ...(stage === 'dried'
+          ? { drying: { input: '2.000', output: '0.777' } }
+          : {}),
         ...(stage === 'oven' ? { oldestLoadAt: await postedTime(load) } : {}),
       },
     ]);
@@ -3078,6 +3081,17 @@ it('сводка руководителя объединяет партии, у�
     expect(first.totalWeight).toEqual(all.totalWeight);
     if (stage === 'packed') expect(first.totalPacks).toEqual(all.totalPacks);
   }
+  await posted(
+    await post('/drying', producer, {
+      ovenId: load.balances[1]!.batchId,
+      productTypeId: productId,
+      inputWeight: '3',
+      weight: '2.001',
+    }),
+  );
+  expect(await summary('dried')).toMatchObject([
+    { weight: '2.578', drying: { input: '5.000', output: '2.778' } },
+  ]);
   const orders = 'shipments?search=' + name;
   expect(
     await overview(

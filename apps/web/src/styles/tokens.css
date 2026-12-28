@@ -3054,6 +3054,11 @@ td[data-label='Изменение'] {
     background: var(--background);
     margin-block: 3px 4px;
   }
+  .dashboard .work-actions {
+    background: transparent;
+    padding-block: 0;
+    margin-block: 13px 14px;
+  }
   .work-actions .button,
   .work-actions .navigation-tile {
     flex: 1 1 auto;

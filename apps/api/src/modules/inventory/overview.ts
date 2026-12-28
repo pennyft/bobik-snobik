@@ -15,6 +15,10 @@ const stockQuery = pagination.extend({
 const stockItem = z.object({
   name: z.string(),
   weight: z.string(),
+  drying: z
+    .object({ input: z.string(), output: z.string() })
+    .nullable()
+    .optional(),
   oldestLoadAt: z.iso.datetime().optional(),
   lastAddedAt: z.iso.datetime().nullable(),
 });
@@ -85,6 +89,8 @@ async function balances(db: PrismaClient, q: z.infer<typeof stockQuery>) {
         {
           name: string;
           weight: string;
+          input: string | null;
+          output: string | null;
           oldestLoadAt: Date | null;
           lastAddedAt: Date | null;
         }[]
@@ -92,8 +98,18 @@ async function balances(db: PrismaClient, q: z.infer<typeof stockQuery>) {
       SELECT g.name,g.weight::text AS weight, a.*
       FROM (${groups} ORDER BY t.name ${direction}, t.id LIMIT ${take} OFFSET ${skip}) g
       CROSS JOIN LATERAL (
-        SELECT max(o.created_at) AS "lastAddedAt", min(o.created_at) AS "oldestLoadAt" FROM stock_movements m
+        SELECT max(o.created_at) AS "lastAddedAt", min(o.created_at) AS "oldestLoadAt"
+        ${dried ? Prisma.sql`, CASE WHEN bool_and(coalesce(i.weight>=m.delta AND p.oven_id IS NOT NULL AND po.weight=m.delta,false)) THEN sum(i.weight)::text END AS input, sum(m.delta)::text AS output` : Prisma.empty}
+        FROM stock_movements m
         JOIN operations o ON o.id=m.operation_id
+        ${
+          dried
+            ? Prisma.sql`LEFT JOIN production_runs p ON p.operation_id=o.id
+          LEFT JOIN oven_loads l ON l.oven_id=p.oven_id
+          LEFT JOIN production_inputs i ON i.run_id=p.operation_id AND i.batch_id=l.batch_id
+          LEFT JOIN production_outputs po ON po.run_id=p.operation_id AND po.batch_id=m.batch_id`
+            : Prisma.empty
+        }
         WHERE m.batch_id=ANY(g.ids) AND m.delta>0 AND o.kind=${addition}::"OperationKind"
         AND NOT EXISTS(SELECT 1 FROM corrections c WHERE c.original_operation_id=o.id)
       ) a
@@ -109,6 +125,14 @@ async function balances(db: PrismaClient, q: z.infer<typeof stockQuery>) {
       rows.map((row) => ({
         name: row.name,
         weight: row.weight,
+        ...(dried
+          ? {
+              drying:
+                row.input && row.output
+                  ? { input: row.input, output: row.output }
+                  : null,
+            }
+          : {}),
         ...(oven && row.oldestLoadAt
           ? { oldestLoadAt: row.oldestLoadAt.toISOString() }
           : {}),

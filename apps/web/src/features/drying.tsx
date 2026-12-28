@@ -3,6 +3,9 @@ import { Link, useNavigate, useSearchParams } from 'react-router';
 import { ArrowRight, ArrowUpRight, Flame, PackageOpen } from 'lucide-react';
 import {
   dryingSummary,
+  dryingRates,
+  dryingLabels,
+  showDrying,
   kg,
   productionWeightError,
   weightSchema,
@@ -584,6 +587,10 @@ function Yield({ loaded }: { loaded: string }) {
       : parsed.success && consumed.success
         ? productionWeightError(consumed.data, parsed.data)
         : undefined;
+  const rates =
+    consumed.success && parsed.success && !error
+      ? dryingRates(weightInGrams(consumed.data), weightInGrams(parsed.data))
+      : undefined;
   return (
     <>
       <div
@@ -647,7 +654,9 @@ function Yield({ loaded }: { loaded: string }) {
               </span>
             )}
             {parsed.success && (
-              <span>{dryingSummary(consumed.data, parsed.data)}</span>
+              <span>
+                До сушки {kg(consumed.data)} → получено {kg(parsed.data)}
+              </span>
             )}
             {parsed.success && (
               <span>
@@ -657,6 +666,16 @@ function Yield({ loaded }: { loaded: string }) {
                     weightInGrams(consumed.data) - weightInGrams(parsed.data),
                   )}
                 </strong>
+                {rates && (
+                  <>
+                    {' '}
+                    ({showDrying(dryingLabels.percent, rates.percent)}) · Выход{' '}
+                    {showDrying(
+                      dryingLabels.percent,
+                      (100 - Number(rates.percent)).toFixed(2),
+                    )}
+                  </>
+                )}
               </span>
             )}
           </div>

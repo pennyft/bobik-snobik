@@ -6,7 +6,14 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { Link, useLocation, useSearchParams } from 'react-router';
-import { kg, weightInGrams } from '@bobik/shared/weight';
+import {
+  dryingRates,
+  dryingLabels,
+  showDrying,
+  kg,
+  weightInGrams,
+} from '@bobik/shared/weight';
+import { mass } from '../lib/draft-plan';
 import { DataTable, SectionHeading } from '../components/workspace';
 import { ListControls, ListPagination, useList } from './access/admin';
 import { displayDate } from './inventory';
@@ -34,7 +41,20 @@ function EventTime({ value }: { value: string }) {
     </time>
   );
 }
+function stockDrying(values: Stock['drying']) {
+  if (!values) return 'Недостаточно данных';
+  const input = weightInGrams(values.input),
+    output = weightInGrams(values.output);
+  const rates = dryingRates(input, output);
+  return rates
+    ? mass(input - output) +
+        ' (' +
+        showDrying(dryingLabels.percent, rates.percent) +
+        ')'
+    : 'Недостаточно данных';
+}
 type Stock = {
+  drying?: { input: string; output: string } | null;
   oldestLoadAt?: string;
   lastAddedAt: string | null;
   name: string;
@@ -245,6 +265,11 @@ function Balances({ stage }: { stage: keyof typeof titles }) {
             cell: (row) => (
               <>
                 <strong>{row.name}</strong>
+                {stage === 'dried' && (
+                  <small className="cell-note">
+                    Усушка по выпускам · {stockDrying(row.drying)}
+                  </small>
+                )}
                 {row.article && (
                   <small className="cell-note">
                     Арт. {row.article} · {row.packGrams} г

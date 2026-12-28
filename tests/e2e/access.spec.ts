@@ -364,9 +364,7 @@ test('принимает сырьё, проводит выпуск и восст
   await page.context().setOffline(true);
   await page.getByLabel('Вес продукции после сушки, кг').fill('0,125');
   await expect(page.getByText('Усушка 1,877 кг')).toBeVisible();
-  await expect(
-    page.getByText(/Коэффициент 16,02× · Потеря 93,76%/),
-  ).toBeVisible();
+  await expect(page.getByText(/Выход 6,24%/)).toBeVisible();
   await saveDraft(page);
   await page.context().setOffline(false);
   await page.locator('.draft-toast a').click();
