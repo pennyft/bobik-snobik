@@ -23,6 +23,28 @@ const msg = (text, id = chat) => ({
     date: Math.floor(Date.now() / 1000),
   },
 });
+async function prompt(config, id = chat) {
+  let data;
+  const original = config.call;
+  config.call = async (method, body) => {
+    if (method === 'sendMessage')
+      data = body.reply_markup.inline_keyboard[0][0].callback_data;
+    return original(method, body);
+  };
+  try {
+    await command(config, msg('/backup', id));
+  } finally {
+    config.call = original;
+  }
+  return {
+    callback_query: {
+      id: 'test',
+      from: { id, is_bot: false },
+      message: { chat: { id, type: 'private' } },
+      data,
+    },
+  };
+}
 async function fixture(t) {
   const dir = await mkdtemp(join(tmpdir(), 'bobik-bot-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -46,6 +68,7 @@ async function fixture(t) {
         metrics: {
           readyAt: Date.now(),
           ledgerAt: Date.now(),
+          ledger: true,
           cpuPct: 32,
           freeMemoryPct: 61,
           backupHours: 1,
@@ -112,17 +135,23 @@ test('No shell, restore, arbitrary paths or stale backup requests', async (t) =>
 });
 test('Concurrent requests produce a single job and wait for the actual result', async (t) => {
   const { config, events, dir } = await fixture(t);
-  await Promise.all([
-    command(config, msg('/backup')),
-    command(config, msg('/backup')),
-  ]);
+  const confirm = await prompt(config);
+  await assert.rejects(access(join(dir, 'backup')));
+  await command(config, {
+    callback_query: {
+      ...confirm.callback_query,
+      from: { id: 999, is_bot: false },
+    },
+  });
+  await assert.rejects(access(join(dir, 'backup')));
+  await Promise.all([command(config, confirm), command(config, confirm)]);
   assert.equal(
-    events.filter((e) => e.data.text.includes('Запрос принят')).length,
+    events.filter((e) => e.data.text?.includes('Запрос принят')).length,
     1,
   );
   const { id } = JSON.parse(await readFile(join(dir, 'backup'), 'utf8'));
   await tick(config, {});
-  assert.equal(events.length, 2);
+  assert.equal(events.filter((e) => e.method === 'sendMessage').length, 3);
   await writeFile(
     join(dir, '.telegram-result.json'),
     JSON.stringify({ id, status: 'failed' }),
@@ -243,13 +272,13 @@ test('A corrupt queue file cannot block the next backup', async (t) => {
     await tick(config, {});
     await assert.rejects(access(path), { code: 'ENOENT' });
   }
-  await command(config, msg('/backup'));
+  await command(config, await prompt(config));
   assert.equal(JSON.parse(await readFile(path, 'utf8')).chat, chat);
 });
 test('An unreachable owner does not block other backup requests', async (t) => {
   const { config, dir, archive } = await fixture(t);
   config.ids.push(456);
-  await command(config, msg('/backup'));
+  await command(config, await prompt(config));
   const path = join(dir, 'backup');
   const { id } = JSON.parse(await readFile(path, 'utf8'));
   const { name } = await archive();
@@ -262,7 +291,7 @@ test('An unreachable owner does not block other backup requests', async (t) => {
   };
   await assert.rejects(tick(config, {}), /Delivery unavailable/);
   config.call = async () => {};
-  await command(config, msg('/backup', 456));
+  await command(config, await prompt(config, 456));
   assert.equal(JSON.parse(await readFile(path, 'utf8')).chat, 456);
 });
 
@@ -281,4 +310,68 @@ test('Five-minute snapshots stay fresh and scheduled failures are visible', asyn
   await writeFile(file, JSON.stringify(snapshot));
   await command(config, msg('/status'));
   assert.match(events.at(-1).data.text, /Нет свежих данных/);
+});
+
+test('Start menu and report navigation', async (t) => {
+  const { config, events } = await fixture(t);
+  await command(config, msg('/start'));
+  const buttons = events.at(-1).data.reply_markup.inline_keyboard.flat();
+  assert.equal(buttons.length, 6);
+  await command(config, {
+    callback_query: {
+      id: '1',
+      from: { id: chat, is_bot: false },
+      message: { chat: { id: chat, type: 'private' } },
+      data: 'server',
+    },
+  });
+  assert.match(events.at(-1).data.text, /CPU/);
+  assert.equal(
+    events.at(-1).data.reply_markup.inline_keyboard[0][0].callback_data,
+    'server',
+  );
+});
+
+test('Daily report and cloud confirmation are persisted per owner', async (t) => {
+  const { config, events, dir } = await fixture(t);
+  config.reportTime = new Intl.DateTimeFormat('sv-SE', {
+    timeZone: 'Europe/Minsk',
+    timeStyle: 'short',
+  }).format(new Date());
+  await writeFile(join(dir, '.cloud-success.json'), JSON.stringify(Date.now()));
+  const state = {};
+  await tick(config, state);
+  await tick(config, JSON.parse(JSON.stringify(state)));
+  assert.equal(
+    events.filter((e) => e.data.text?.startsWith('Утренний отчёт')).length,
+    1,
+  );
+  assert.equal(events.filter((e) => e.data.text?.startsWith('☁')).length, 1);
+  config.reportTime = 'off';
+  await tick(config, {});
+  assert.equal(
+    events.filter((e) => e.data.text?.startsWith('Утренний отчёт')).length,
+    1,
+  );
+});
+
+test('Server shows measured capacity and shares one filesystem for database and backups', async (t) => {
+  const { config, events, dir } = await fixture(t);
+  const file = join(dir, '.monitor.json'),
+    snapshot = JSON.parse(await readFile(file, 'utf8'));
+  Object.assign(snapshot.metrics, {
+    cores: 4,
+    load5: 2,
+    memoryTotal: 8 * 2 ** 30,
+    memoryFree: 4 * 2 ** 30,
+    diskTotal: 60 * 2 ** 30,
+    diskFree: 15 * 2 ** 30,
+    diskDevice: 2,
+    backupDiskDevice: 2,
+  });
+  await writeFile(file, JSON.stringify(snapshot));
+  await command(config, msg('/server'));
+  assert.match(events.at(-1).data.text, /занято 45 \/ всего 60/);
+  assert.match(events.at(-1).data.text, /Копии на том же разделе/);
+  assert.match(events.at(-1).data.text, /ядер: 4/);
 });

@@ -163,4 +163,41 @@ PGDATABASE=bobik_restore_trial node infra/backup/backup.mjs check
 
 `bobik_compose --profile telegram up -d --build telegram` запускает опрос без входящего порта. Расписание обработки запросов приведено выше.
 
+Отправьте /start для главного меню. Создание копии требует подтверждения в течение пяти минут. Утренний отчёт приходит в 09:00 по Минску. В telegram.env можно указать TELEGRAM_REPORT_TIME=08:30 или TELEGRAM_REPORT_TIME=off и пересоздать только сервис telegram. Обновите также образ ops для расширенных измерений ресурсов.
+
 В личном чате используйте `/help`, `/status`, `/health`, `/server`, `/backup`, `/backups`. Для получения копии укажите идентификатор после `/backups`. На обработку запроса планировщиком отведите до минуты плюс время выполнения. Отправляются только зашифрованные копии до 49 000 000 байт. Для больших файлов организуйте отдельную внешнюю доставку из BACKUP_DIR. Храните ключ отдельно. Для обнаружения полного отказа VPS нужен независимый мониторинг. Для отключения выполните `bobik_compose --profile telegram stop telegram` и уберите только строку cron для Telegram.
+
+### Обновление интерфейса Telegram на действующем VPS
+
+После публикации версии выполните от root в одной сессии:
+
+```sh
+set -eu
+set -a
+. /etc/bobik/deploy.env
+set +a
+cd "$BOBIK_ROOT"
+dc() { docker compose -f compose.production.yaml --profile maintenance --profile telegram "$@"; }
+test "$(git branch --show-current)" = main
+test -z "$(git status --porcelain)"
+bot_image=$(dc config --images telegram)
+ops_image=$(dc config --images ops)
+docker image tag "$(docker inspect -f '{{.Image}}' "$(dc ps -q telegram)")" bobik-telegram:before-menu
+docker image tag "$ops_image" bobik-ops:before-menu
+git pull --ff-only origin main
+dc build telegram ops
+dc up -d --no-deps --no-build telegram
+dc ps telegram
+dc logs --since 5m telegram
+```
+
+После ближайшего monitor откройте /start, «Ресурсы сервера» и «Обновить». Проверьте CPU, время замера, статус копии и возврат в меню. При необходимости отката в той же сессии:
+
+```sh
+docker image tag bobik-ops:before-menu "$ops_image"
+docker image tag bobik-telegram:before-menu "$bot_image"
+dc up -d --no-deps --no-build --force-recreate telegram
+dc ps telegram
+```
+
+Откат переключает эксплуатационные образы. Перед следующей сборкой выберите нужную версию исходников.

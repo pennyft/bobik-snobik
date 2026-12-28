@@ -1,7 +1,7 @@
 import console from 'node:console';
 const { fetch, AbortSignal } = globalThis;
 import { execFileSync } from 'node:child_process';
-import { statfs, readdir, lstat, readFile } from 'node:fs/promises';
+import { statfs, stat, readdir, lstat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { totalmem, loadavg, availableParallelism, uptime, cpus } from 'node:os';
 import process from 'node:process';
@@ -31,6 +31,9 @@ for (const [name, path] of [
 ]) {
   await check(name, async () => {
     const fs = await statfs(path);
+    metrics[name + 'Total'] = fs.blocks * fs.bsize;
+    metrics[name + 'Free'] = fs.bavail * fs.bsize;
+    metrics[name + 'Device'] = (await stat(path)).dev;
     metrics[name] = Math.round((100 * fs.bavail) / fs.blocks);
     return fs.bavail >= fs.blocks * 0.2;
   });
@@ -71,11 +74,14 @@ await check('memory', async () => {
     await readFile('/proc/meminfo', 'utf8'),
   );
   if (!available) return false;
+  metrics.memoryTotal = totalmem();
+  metrics.memoryFree = Number(available[1]) * 1024;
   metrics.freeMemoryPct = Math.round(
     (Number(available[1]) * 102400) / totalmem(),
   );
   return metrics.freeMemoryPct >= 5;
 });
+metrics.cores = availableParallelism();
 metrics.load5 = loadavg()[1];
 if (metrics.load5 > availableParallelism()) alarms.push('load');
 metrics.uptimeHours = Math.floor(uptime() / 3600);

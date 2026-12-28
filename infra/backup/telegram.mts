@@ -21,7 +21,7 @@ const when = (n: number) =>
   new Date(n).toLocaleString('ru-RU', { timeZone: 'Europe/Minsk' });
 const labels: Record<string, string> = {
   web: 'HTTPS сайта',
-  certificate: 'Сертификат HTTPS (менее 14 дней или ошибка)',
+  certificate: 'Сертификат HTTPS (до 14 дней или ошибка проверки)',
   monitor: 'Проверки сервера или внешний носитель недоступны',
   readiness: 'Готовность API',
   database: 'PostgreSQL',
@@ -37,12 +37,42 @@ const labels: Record<string, string> = {
   load: 'Нагрузка',
 };
 const help =
-  '/status — состояние системы\n/server — ресурсы сервера\n/health — проверки и журнал\n/backup — создать зашифрованную копию\n/backups — список копий\n/backups <код> — получить копию\n/help — команды';
+  'ℹ️ Помощь\nВыберите действие в меню или введите команду.\n/start — главное меню\n/status — состояние системы\n/server — ресурсы сервера\n/health — проверки и журнал\n/backup — создать зашифрованную копию\n/backups — список копий\n/backups <код> — получить копию\n/help — команды';
 type Call = (
   method: string,
   data: Record<string, unknown> | InstanceType<typeof FormData>,
 ) => Promise<unknown>;
+const pages = {
+  start: 'Главное меню',
+  status: '📊 Состояние системы',
+  server: '🖥 Ресурсы сервера',
+  backups: '📦 Резервные копии',
+  backup: '💾 Создать бэкап',
+  health: '🔍 Диагностика',
+  help: 'ℹ️ Помощь',
+};
+const button = (text: string, callback_data: string) => ({
+  text,
+  callback_data,
+});
+type Buttons = ReturnType<typeof button>[][];
+const home = button('← Главное меню', 'start');
+const menu: Buttons = [
+  ['status', 'server'],
+  ['backups', 'backup'],
+  ['health', 'help'],
+].map((row) => row.map((k) => button(pages[k as keyof typeof pages], k)));
+const confirmations = new WeakMap<
+  Config,
+  Map<number, { token: string; expires: number }>
+>();
 type Update = {
+  callback_query?: {
+    id: string;
+    data?: string;
+    from: { id: number; is_bot: boolean };
+    message?: { chat: { id: number; type: string } };
+  };
   update_id: number;
   message?: {
     text?: string;
@@ -65,14 +95,20 @@ type Snapshot = {
   metrics: Record<string, number | boolean>;
 };
 type Recipient = {
+  morning?: string;
+  cloud?: number;
+  running?: string;
   alarms?: string[];
   sent?: string;
   oversized?: string;
+  deliveryWarning?: string;
   attempt?: number;
 };
 type State = { offset?: number; recipients?: Record<number, Recipient> };
 type Site = { web: boolean; certificate: boolean | null };
 type Config = {
+  reportTime?: string;
+  state?: State;
   queue: string;
   dir: string;
   db: string;
@@ -206,6 +242,27 @@ export async function archives(dir: string, db: string) {
   }
   return entries;
 }
+function capacity(total: unknown, free: unknown) {
+  if (typeof total !== 'number' || typeof free !== 'number' || total <= 0)
+    return 'нет данных';
+  const used = total - free,
+    pct = Math.round((100 * used) / total),
+    bars = Math.min(8, Math.max(0, Math.round((pct * 8) / 100)));
+  const gib = (n: number) => sizes.format(n / 2 ** 30);
+  return (
+    '▰'.repeat(bars) +
+    '▱'.repeat(8 - bars) +
+    ' ' +
+    pct +
+    '% · занято ' +
+    gib(used) +
+    ' / всего ' +
+    gib(total) +
+    ' ГиБ · свободно ' +
+    gib(free) +
+    ' ГиБ'
+  );
+}
 async function inspect(c: Config) {
   const site = await c.probe();
   const snapshot = await json<Snapshot>(join(c.dir, '.monitor.json')).catch(
@@ -230,24 +287,47 @@ async function inspect(c: Config) {
     typeof m[name] === 'number' ? m[name] + unit : 'нет данных';
   const status = (key: string) => (warnings.includes(key) ? 'ошибка' : 'OK');
   const checks =
-    warnings.map((k) => labels[k] ?? 'Ошибка проверки').join(', ') || 'OK';
+    warnings.map((k) => labels[k] ?? 'Ошибка проверки').join(', ') ||
+    (site.certificate === null || typeof m.ledger !== 'boolean'
+      ? 'часть данных недоступна'
+      : 'OK');
   return {
     warnings,
+    cloud,
     server:
-      'CPU: ' +
+      '🖥 Ресурсы сервера\n' +
+      (fresh
+        ? warnings.some((k) =>
+            ['cpu', 'disk', 'backupDisk', 'load', 'memory'].includes(k),
+          )
+          ? '⚠ Высокая нагрузка или мало ресурсов'
+          : typeof m.cpuPct === 'number' &&
+              typeof m.disk === 'number' &&
+              typeof m.freeMemoryPct === 'number'
+            ? 'В пределах порогов'
+            : 'Неполные данные'
+        : 'Нет свежих данных') +
+      '\nCPU: ' +
       metric('cpuPct') +
       ' · нагрузка 5 мин: ' +
       metric('load5', '') +
+      ' · ядер: ' +
+      metric('cores', '') +
       '\nRAM свободно: ' +
       metric('freeMemoryPct') +
-      '\nСвободно на диске БД: ' +
-      metric('disk') +
-      ' · копий: ' +
-      metric('backupDisk') +
-      '\nUptime: ' +
+      '\n' +
+      capacity(m.memoryTotal, m.memoryFree) +
+      '\nДиск данных: ' +
+      capacity(m.diskTotal, m.diskFree) +
+      (typeof m.diskDevice === 'number' && m.diskDevice === m.backupDiskDevice
+        ? '\nКопии на том же разделе'
+        : '\nКаталог копий: ' + capacity(m.backupDiskTotal, m.backupDiskFree)) +
+      '\nЗамер: ' +
+      (snapshot ? when(snapshot.time) : 'нет данных') +
+      '\nВремя работы: ' +
       metric('uptimeHours', ' ч'),
     status:
-      'Веб: ' +
+      '📊 Состояние системы\nВеб: ' +
       status('web') +
       ' · HTTPS: ' +
       (site.certificate === null
@@ -271,14 +351,27 @@ async function inspect(c: Config) {
       (cloud
         ? 'Google Drive · последняя выгрузка ' + when(cloud)
         : 'нет подтверждённой копии') +
+      (cloud && Date.now() - cloud > 35 * 86400000
+        ? ' · ⚠ давно не обновлялся'
+        : '') +
+      (warnings.includes('cloud') ? ' · ошибка выгрузки' : '') +
+      '\nСверка учёта: ' +
+      (fresh && typeof m.ledger === 'boolean'
+        ? status('ledger')
+        : 'нет данных') +
+      (warnings.includes('daily')
+        ? '\nОшибка ежедневного резервирования'
+        : '') +
       '\nБот: доступен',
     health:
-      'Проверки: ' +
+      '🔍 Диагностика\nПроверки: ' +
       checks +
       '\nПоследний ответ API: ' +
       (typeof m.readyAt === 'number' ? when(m.readyAt) : 'нет данных') +
       '\nСверка журнала: ' +
-      (fresh ? status('ledger') : 'нет данных') +
+      (fresh && typeof m.ledger === 'boolean'
+        ? status('ledger')
+        : 'нет данных') +
       (typeof m.ledgerAt === 'number' ? ' · ' + when(m.ledgerAt) : ''),
   };
 }
@@ -293,11 +386,29 @@ export function changes(before: string[], current: string[]) {
   ];
 }
 
-async function send(c: Config, chat: number, text: string) {
+async function send(
+  c: Config,
+  chat: number,
+  text: string,
+  keys: Buttons = [[home]],
+) {
   if (c.ids.includes(chat))
-    await c.call('sendMessage', { chat_id: chat, text, protect_content: true });
+    await c.call('sendMessage', {
+      chat_id: chat,
+      text,
+      entities: text.includes('\n')
+        ? [{ type: 'bold', offset: 0, length: text.indexOf('\n') }]
+        : [],
+      reply_markup: { inline_keyboard: keys },
+      protect_content: true,
+    });
 }
-async function deliver(c: Config, chat: number, entry: Archive) {
+async function deliver(
+  c: Config,
+  chat: number,
+  entry: Archive,
+  notifyFailure = true,
+) {
   if (!c.ids.includes(chat)) return;
   const path = join(c.dir, entry.name);
   const fallback = 'Архив сохранён в BACKUP_DIR/' + entry.name;
@@ -322,21 +433,44 @@ async function deliver(c: Config, chat: number, entry: Archive) {
   } finally {
     await file.close();
   }
-  if (createHash('sha256').update(bytes).digest('hex') !== entry.sha256)
-    return send(c, chat, 'Контрольная сумма не совпала. Отправка остановлена.');
+  if (createHash('sha256').update(bytes).digest('hex') !== entry.sha256) {
+    if (notifyFailure)
+      await send(
+        c,
+        chat,
+        'Контрольная сумма не совпала. Отправка остановлена.',
+      );
+    return;
+  }
   const form = new FormData();
   form.set('chat_id', String(chat));
   form.set('protect_content', 'true');
+  form.set(
+    'caption',
+    (entry.scheduled ? 'Плановая копия' : 'Резервная копия') +
+      ' · проверена · ' +
+      sizes.format(entry.size / 1048576) +
+      ' МиБ',
+  );
   form.set('document', new Blob([bytes]), entry.name);
   try {
     await c.call('sendDocument', form);
     return true;
   } catch {
-    await send(c, chat, 'Доставка не подтверждена. ' + fallback);
+    if (notifyFailure)
+      await send(c, chat, 'Доставка не подтверждена. ' + fallback);
   }
 }
 export async function command(c: Config, u: Update) {
-  const m = u.message,
+  const cb = u.callback_query;
+  const m = cb
+      ? {
+          chat: cb.message?.chat,
+          from: cb.from,
+          text: cb.data ? '/' + cb.data : '',
+          date: Math.floor(Date.now() / 1000),
+        }
+      : u.message,
     chat = m?.chat?.id;
   if (
     !chat ||
@@ -348,12 +482,46 @@ export async function command(c: Config, u: Update) {
   )
     return;
   const text = m.text.trim();
-  if (text === '/backup') {
+  if (cb)
+    await c
+      .call('answerCallbackQuery', { callback_query_id: cb.id })
+      .catch(() => {});
+  const keys = (page: string): Buttons => [[button('↻ Обновить', page), home]];
+  if (text === '/start') confirmations.get(c)?.delete(chat);
+  if (text === '/start')
+    return send(
+      c,
+      chat,
+      'Добро пожаловать! Здесь можно проверить работу сервера и получить резервную копию.\n\n' +
+        (await inspect(c)).status,
+      menu,
+    );
+  if (text === '/backup' || (cb && text.startsWith('/confirm:'))) {
     if (
       !Number.isSafeInteger(m.date) ||
       Math.abs(Date.now() / 1000 - m.date) > 300
     )
       return send(c, chat, 'Запрос устарел. Повторите /backup.');
+    let requests = confirmations.get(c);
+    if (!requests) {
+      requests = new Map();
+      confirmations.set(c, requests);
+    }
+    if (text === '/backup') {
+      const token = randomBytes(12).toString('hex');
+      requests.set(chat, { token, expires: Date.now() + 300000 });
+      return send(c, chat, 'Создать зашифрованную резервную копию сейчас?', [
+        [button('Создать копию', 'confirm:' + token), home],
+      ]);
+    }
+    const confirm = requests.get(chat);
+    if (
+      !confirm ||
+      confirm.token !== text.slice(9) ||
+      confirm.expires < Date.now()
+    )
+      return send(c, chat, 'Подтверждение устарело. Откройте меню.');
+    requests.delete(chat);
     return send(
       c,
       chat,
@@ -364,21 +532,46 @@ export async function command(c: Config, u: Update) {
   }
   if (text === '/backups' || /^\/backups [0-9a-f]{10}$/.test(text)) {
     const list = await archives(c.dir, c.db);
-    if (text === '/backups')
+    if (text === '/backups') {
+      const next = new Date();
+      next.setUTCHours(1, 15, 0, 0);
+      if (+next <= Date.now()) next.setUTCDate(next.getUTCDate() + 1);
+      const latest = list.find((a) => a.scheduled);
+      const report = await inspect(c);
       return send(
         c,
         chat,
-        list
-          .map(
-            (a) =>
-              when(Number(a.name.slice(c.db.length + 1, c.db.length + 14))) +
-              ' · ' +
-              sizes.format(a.size / 1048576) +
-              ' МиБ · зашифровано\n/backups ' +
-              a.id,
-          )
-          .join('\n') || 'Нет копий с контрольной суммой.',
+        '📦 Локальные зашифрованные копии\nСледующая плановая: ' +
+          when(+next) +
+          '\nTelegram (плановая): ' +
+          (latest && c.state?.recipients?.[chat]?.sent === latest.name
+            ? 'доставлена'
+            : 'нет подтверждения') +
+          '\nGoogle Drive: ' +
+          (report.cloud ? when(report.cloud) : 'нет подтверждения') +
+          '\n\n' +
+          (list
+            .map(
+              (a) =>
+                when(Number(a.name.slice(c.db.length + 1, c.db.length + 14))) +
+                ' · ' +
+                sizes.format(a.size / 1048576) +
+                ' МиБ · зашифровано\n/backups ' +
+                a.id,
+            )
+            .join('\n') || 'Нет копий с контрольной суммой.'),
+        [
+          ...list.map((a) => [
+            button(
+              'Получить · ' +
+                when(Number(a.name.slice(c.db.length + 1, c.db.length + 14))),
+              'backups ' + a.id,
+            ),
+          ]),
+          ...keys('backups'),
+        ],
       );
+    }
     const match = list.find((a) => a.id === text.slice(9));
     return match ? deliver(c, chat, match) : send(c, chat, 'Копия недоступна.');
   }
@@ -391,10 +584,27 @@ export async function command(c: Config, u: Update) {
         ? report.health
         : text === '/server'
           ? report.server
-          : report.status,
+          : report.status +
+            '\nTelegram · последняя плановая копия: ' +
+            (c.state?.recipients?.[chat]?.sent
+              ? when(
+                  Number(
+                    c.state.recipients[chat].sent!.slice(
+                      c.db.length + 1,
+                      c.db.length + 14,
+                    ),
+                  ),
+                )
+              : 'нет подтверждения'),
+      keys(text.slice(1)),
     );
   }
-  return send(c, chat, help);
+  return send(
+    c,
+    chat,
+    text === '/help' ? help : 'Неизвестная команда. Выберите раздел.',
+    menu,
+  );
 }
 
 async function completeRequest(c: Config) {
@@ -422,8 +632,14 @@ async function completeRequest(c: Config) {
     status !== 'ok' &&
     status !== 'failed' &&
     Date.now() - Number(req.id.slice(0, 13)) <= 1800000
-  )
+  ) {
+    const recipient = c.state?.recipients?.[req.chat];
+    if (status === 'running' && recipient && recipient.running !== req.id) {
+      await send(c, req.chat, 'Создаём и проверяем архив…');
+      recipient.running = req.id;
+    }
     return;
+  }
   // Notification failure must not keep a finished job in the queue.
   await unlink(file);
   if (status === 'ok') {
@@ -453,7 +669,8 @@ export async function tick(c: Config, state: State) {
   } catch {
     failed = true;
   }
-  const { warnings } = await inspect(c);
+  const report = await inspect(c);
+  const { warnings } = report;
   const latest = (await archives(c.dir, c.db).catch(() => [])).find(
     (a) => a.scheduled,
   );
@@ -471,6 +688,29 @@ export async function tick(c: Config, state: State) {
       : warnings;
     const alerts = changes(previous, current);
     try {
+      const stamp = new Intl.DateTimeFormat('sv-SE', {
+        timeZone: 'Europe/Minsk',
+        dateStyle: 'short',
+        timeStyle: 'short',
+      }).format(new Date());
+      const [day, clock] = stamp.split(' ');
+      const minutes = (value: string) =>
+        Number(value.slice(0, 2)) * 60 + Number(value.slice(3));
+      const elapsed = c.reportTime
+        ? minutes(clock!) - minutes(c.reportTime)
+        : NaN;
+      if (elapsed >= 0 && elapsed < 30 && recipient.morning !== day) {
+        await send(c, id, 'Утренний отчёт · ' + day + '\n' + report.status);
+        recipient.morning = day;
+      }
+      if (report.cloud && report.cloud !== recipient.cloud) {
+        await send(
+          c,
+          id,
+          '☁ Копия отправлена в Google Drive · ' + when(report.cloud),
+        );
+        recipient.cloud = report.cloud;
+      }
       if (alerts.length) {
         await send(c, id, alerts.join('\n'));
         recipient.alarms = current;
@@ -482,8 +722,17 @@ export async function tick(c: Config, state: State) {
         Date.now() - (recipient.attempt ?? 0) > 300000
       ) {
         recipient.attempt = Date.now();
-        if (await deliver(c, id, latest)) recipient.sent = latest.name;
+        if (
+          await deliver(
+            c,
+            id,
+            latest,
+            recipient.deliveryWarning !== latest.name,
+          )
+        )
+          recipient.sent = latest.name;
         else if (latest.size > 49000000) recipient.oversized = latest.name;
+        else recipient.deliveryWarning = latest.name;
       }
     } catch {
       failed = true;
@@ -523,6 +772,11 @@ async function run() {
   };
   const path = join(c.queue, 'state.json');
   const state = (await json<State>(path)) ?? {};
+  c.state = state;
+  c.reportTime = process.env.TELEGRAM_REPORT_TIME ?? '09:00';
+  if (!/^(off|(?:[01]\d|2[0-3]):[0-5]\d)$/.test(c.reportTime))
+    throw Error('Configuration');
+  let registered = false;
   let next = 0;
   for (;;) {
     if (Date.now() >= next) {
@@ -535,11 +789,24 @@ async function run() {
       await persist(path, state);
     }
     try {
+      if (!registered) {
+        try {
+          await c.call('setMyCommands', {
+            commands: Object.entries(pages).map(([command, description]) => ({
+              command,
+              description,
+            })),
+          });
+          registered = true;
+        } catch {
+          /* Retry after polling. */
+        }
+      }
       const updates = (await c.call('getUpdates', {
         offset: state.offset,
         timeout: 20,
         limit: 20,
-        allowed_updates: ['message'],
+        allowed_updates: ['message', 'callback_query'],
       })) as Update[];
       for (const u of updates) {
         if (!Number.isSafeInteger(u.update_id)) continue;
@@ -549,7 +816,12 @@ async function run() {
           await command(c, u);
         } catch {
           process.stderr.write('Telegram command unavailable\n');
-          const m = u.message;
+          const m = u.callback_query
+            ? {
+                chat: u.callback_query.message?.chat,
+                from: u.callback_query.from,
+              }
+            : u.message;
           if (
             m?.chat?.type === 'private' &&
             m.from?.id === m.chat.id &&
