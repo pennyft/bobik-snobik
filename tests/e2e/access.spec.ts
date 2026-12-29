@@ -926,8 +926,10 @@ test('показывает кабинеты по ролям и сохраняе�
         await expect(
           target.getByRole('link', { name: 'Высушено' }),
         ).toHaveAttribute('aria-current', 'true');
-        await target.getByRole('link', { name: 'Упаковано' }).click();
-        await target.getByRole('searchbox').fill('0050');
+        const packed = target.getByRole('link', { name: 'Упаковано' });
+        await packed.click();
+        await expect(packed).toHaveAttribute('aria-current', 'true');
+        await target.getByPlaceholder('Товар или артикул').fill('0050');
         await expect(
           target.getByRole('table', { name: 'Упаковано' }),
         ).toContainText('0050');
@@ -941,8 +943,18 @@ test('показывает кабинеты по ролям и сохраняе�
           'Пачек',
         );
         await target.getByRole('button', { name: 'Фильтры' }).click();
+        const filteredStock = target.waitForResponse((response) => {
+          const { pathname, searchParams } = new URL(response.url());
+          return (
+            pathname === '/api/v1/overview/stock' &&
+            searchParams.get('stage') === 'packed' &&
+            searchParams.get('includeZero') === 'true' &&
+            searchParams.get('search') === '0050'
+          );
+        });
         await target.getByLabel('Показать нулевые остатки').check();
         await expect(target.getByRole('searchbox')).toHaveValue('0050');
+        expect((await filteredStock).ok()).toBe(true);
         await section(target, 'Отгрузки');
         await target.getByText('Все покупатели', { exact: false }).click();
         await target
