@@ -196,6 +196,7 @@ export function AppShell({
 }) {
   const { pathname, search } = useLocation();
   const menu = useRef<HTMLDialogElement>(null);
+  const menuTitle = useRef<HTMLHeadingElement>(null);
   const drafts = useDrafts(role === 'M' ? undefined : account?.id);
   const [open, setOpen] = useState<'stock' | 'more'>();
   useEffect(() => {
@@ -203,7 +204,10 @@ export function AppShell({
     setOpen(undefined);
   }, [pathname, search, role]);
   useEffect(() => {
-    if (open) menu.current?.showModal();
+    if (open) {
+      menu.current?.showModal();
+      menuTitle.current?.focus({ preventScroll: true });
+    }
   }, [open]);
   useEffect(() => {
     const desktop = matchMedia('(min-width:768px)');
@@ -374,13 +378,15 @@ export function AppShell({
         >
           <div>
             <div className="sheet-title">
-              <h2>{open === 'stock' ? 'Склад' : 'Ещё'}</h2>
+              <h2 ref={menuTitle} tabIndex={-1}>
+                {open === 'stock' ? 'Склад' : 'Ещё'}
+              </h2>
               <button
-                className="icon-button"
+                className="icon-button menu-close"
                 aria-label="Закрыть"
                 onClick={() => menu.current?.close()}
               >
-                <X />
+                <X aria-hidden="true" />
               </button>
             </div>
             <nav className="mobile-more" aria-label="Дополнительные разделы">

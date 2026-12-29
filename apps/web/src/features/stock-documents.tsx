@@ -8,7 +8,13 @@ import { Link, Navigate, useSearchParams } from 'react-router';
 import { CalendarDays, ChevronDown, Plus, Truck } from 'lucide-react';
 import { DataTable, SectionHeading } from '../components/workspace';
 import { api, type Entry } from '../lib/api';
-import { ActionForm, message, field, RequiredField } from './access/forms';
+import {
+  ActionForm,
+  message,
+  field,
+  RequiredField,
+  PeriodDates,
+} from './access/forms';
 import { ListControls, ListPagination, useList } from './access/admin';
 import {
   RawSelection,
@@ -983,22 +989,7 @@ function Period({
             />
           </label>
         )}
-        <label>
-          Дата с
-          <input
-            name="from"
-            type="date"
-            defaultValue={params.get('dateFrom') ?? ''}
-          />
-        </label>
-        <label>
-          Дата по
-          <input
-            name="to"
-            type="date"
-            defaultValue={params.get('dateTo') ?? ''}
-          />
-        </label>
+        <PeriodDates params={params} />
       </ActionForm>
     </section>
   );

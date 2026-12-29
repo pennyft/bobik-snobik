@@ -44,7 +44,13 @@ import {
   useList,
   type FirstPage,
 } from './access/admin';
-import { ActionForm, field, message, RequiredField } from './access/forms';
+import {
+  ActionForm,
+  field,
+  message,
+  RequiredField,
+  PeriodDates,
+} from './access/forms';
 import {
   DraftAccess,
   DraftInput,
@@ -1050,22 +1056,7 @@ export function ProductionHistory({ admin }: { admin: boolean }) {
             setParams(filter);
           }}
         >
-          <label>
-            Дата с
-            <input
-              name="from"
-              type="date"
-              defaultValue={params.get('dateFrom') ?? ''}
-            />
-          </label>
-          <label>
-            Дата по
-            <input
-              name="to"
-              type="date"
-              defaultValue={params.get('dateTo') ?? ''}
-            />
-          </label>
+          <PeriodDates params={params} />
         </ActionForm>
         {impact && (
           <p>

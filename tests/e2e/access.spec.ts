@@ -744,6 +744,28 @@ test('показывает кабинеты по ролям и сохраняе�
         await target.evaluate(() => document.documentElement.scrollWidth),
       ).toBe(320);
       if (role === 'P') {
+        await target.goto('/write-offs?dateTo=2026-12-29');
+        const period = target.locator('.period-filter');
+        await expect(period.getByLabel('Дата по')).toHaveValue('2026-12-29');
+        for (const width of [320, 393]) {
+          await target.setViewportSize({ width, height: 740 });
+          const start = await period.getByLabel('Дата с').boundingBox();
+          const end = await period.getByLabel('Дата по').boundingBox();
+          const card = await period.boundingBox();
+          expect(start!.y + start!.height).toBeLessThan(end!.y);
+          expect(end!.x + end!.width).toBeLessThan(card!.x + card!.width);
+        }
+        await target.getByRole('button', { name: 'Ещё' }).tap();
+        const menu = target.getByRole('dialog', { name: 'Ещё' });
+        await expect(menu.getByRole('heading')).toBeFocused();
+        await target.keyboard.press('Tab');
+        await expect(
+          menu.getByRole('button', { name: 'Закрыть' }),
+        ).toBeFocused();
+        await target.keyboard.press('Escape');
+        await expect(menu).toBeHidden();
+        await target.setViewportSize({ width: 320, height: 740 });
+        await section(target, 'Главная');
         await target
           .getByRole('link', { name: 'Приём сырья', exact: true })
           .tap();

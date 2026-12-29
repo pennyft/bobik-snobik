@@ -1443,10 +1443,11 @@ button.danger:focus-visible {
 .batch-summary .button {
   margin-top: 12px;
 }
+.period-filter {
+  container-type: inline-size;
+}
 .period-filter .form-fields {
-  grid-template-columns: repeat(2, minmax(0, 180px)) auto;
-  align-items: end;
-  justify-content: start;
+  grid-template-columns: minmax(0, 1fr);
   margin: 0;
 }
 .period-filter .form-actions {
@@ -1455,12 +1456,55 @@ button.danger:focus-visible {
 .period-filter label {
   grid-template-columns: minmax(0, 1fr);
 }
-@media (max-width: 767px) {
-  .period-filter .form-fields {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+.period-date {
+  position: relative;
+  min-width: 0;
+}
+.period-date > span {
+  display: none;
+}
+@media (pointer: coarse) {
+  .period-date:not(:focus-within) > span {
+    display: flex;
+    align-items: center;
+    position: absolute;
+    inset: 1px 2rem 1px 1px;
+    border-radius: 5px;
+    padding-inline-start: 10px;
+    background: var(--surface);
+    color: var(--muted);
+    font-size: 1rem;
+    font-weight: 400;
+    pointer-events: none;
   }
-  .period-filter .form-actions {
-    grid-column: 1 / -1;
+}
+.period-filter input[type='date'] {
+  display: block;
+  max-inline-size: 100%;
+  -webkit-appearance: none;
+  appearance: none;
+  text-align: start;
+}
+.period-filter input[type='date']::-webkit-date-and-time-value {
+  text-align: start;
+}
+@container (min-width: 19rem) and (max-width: 33.99rem) {
+  .period-filter label:has(input[type='date']) {
+    grid-template-columns: 4.25rem minmax(0, 1fr);
+    align-items: center;
+    gap: 12px;
+  }
+}
+@container (max-width: 33.99rem) {
+  .period-filter .form-actions button {
+    width: 100%;
+  }
+}
+@container (min-width: 34rem) {
+  .period-filter .form-fields {
+    grid-template-columns: repeat(2, minmax(0, 180px)) auto;
+    align-items: end;
+    justify-content: start;
   }
 }
 
@@ -1726,6 +1770,24 @@ body:has(dialog[open]) {
 }
 .menu-sheet > div {
   gap: 8px;
+}
+.menu-sheet .sheet-title h2:focus {
+  outline: none;
+}
+.menu-close {
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+}
+.menu-close svg {
+  width: 30px;
+  height: 30px;
+  padding: 6px;
+  border-radius: 50%;
+  background: var(--active);
+}
+.menu-close:focus-visible {
+  outline-offset: -2px;
 }
 .sheet .list-search {
   max-width: none;
@@ -2725,7 +2787,7 @@ td[data-label='Остаток'] strong {
 .overview-orders .table-lines li + li {
   margin-top: 0;
 }
-@media (min-width: 1100px) {
+@container (min-width: 44rem) {
   .overview-filters .period-filter .form-fields {
     grid-template-columns: minmax(180px, 1fr) 170px 170px auto;
   }
@@ -2863,11 +2925,6 @@ td[data-label='Остаток'] strong {
   }
   .order-amount strong {
     font-size: 14px;
-  }
-}
-@media (max-width: 480px) {
-  .period-filter .form-fields {
-    grid-template-columns: minmax(0, 1fr);
   }
 }
 .bulk-actions {

@@ -21,6 +21,41 @@ export const field = (data: FormData, name: string) =>
 export const message = (reason: unknown) =>
   reason instanceof Error ? reason.message : 'Не удалось выполнить действие';
 
+function PeriodDate({
+  name,
+  initial,
+}: {
+  name: 'from' | 'to';
+  initial: string;
+}) {
+  const [empty, setEmpty] = useState(!initial);
+  return (
+    <label>
+      {name === 'from' ? 'Дата с' : 'Дата по'}
+      <span className="period-date">
+        <input
+          name={name}
+          type="date"
+          defaultValue={initial}
+          onChange={(event) => setEmpty(!event.currentTarget.value)}
+        />
+        {empty && <span aria-hidden="true">Выбрать дату</span>}
+      </span>
+    </label>
+  );
+}
+
+export function PeriodDates({ params }: { params: URLSearchParams }) {
+  const from = params.get('dateFrom') ?? '';
+  const to = params.get('dateTo') ?? '';
+  return (
+    <>
+      <PeriodDate key={'from-' + from} name="from" initial={from} />
+      <PeriodDate key={'to-' + to} name="to" initial={to} />
+    </>
+  );
+}
+
 export function RequiredField({
   label,
   children,
