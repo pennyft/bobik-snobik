@@ -174,6 +174,10 @@ test('Send only verified archives from the managed database, detect changes', as
   await command(config, msg('/backups 0123456789'));
   const document = events.at(-1);
   assert.equal(document.method, 'sendDocument');
+  assert.match(
+    document.data.get('caption'),
+    new RegExp(bytes.length + '\\sБ$'),
+  );
   assert.deepEqual(
     Buffer.from(await document.data.get('document').arrayBuffer()),
     bytes,
@@ -209,13 +213,22 @@ test('Service health, alarm deduplication, recovery and offline Telegram', async
   const { config, events, monitor } = await fixture(t);
   for (const text of ['/status', '/server', '/health'])
     await command(config, msg(text));
-  assert.match(events[0].data.text, /PostgreSQL: OK/);
+  assert.match(
+    events[0].data.text,
+    /В норме · сайт, HTTPS, API, PostgreSQL, очередь, сверка учёта, бот/,
+  );
   assert.match(events[1].data.text, /CPU: 32%/);
   assert.match(events[0].data.text, /нет подтверждённой копии/);
   assert.match(events[1].data.text, /61%/);
   assert.match(events[2].data.text, /Сверка журнала: OK/);
   const state = {};
   await monitor(['ledger', 'database']);
+  await command(config, msg('/status'));
+  assert.match(events.at(-1).data.text, /⚠️ Требует внимания/);
+  assert.doesNotMatch(
+    events.at(-1).data.text,
+    /В норме · [^\n]*(?:PostgreSQL|сверка учёта)/,
+  );
   await assert.rejects(
     tick(
       {
@@ -229,13 +242,13 @@ test('Service health, alarm deduplication, recovery and offline Telegram', async
   );
   await tick(config, state);
   await tick(config, state);
-  assert.equal(events.length, 4);
+  assert.equal(events.length, 5);
   assert.match(events.at(-1).data.text, /PostgreSQL/);
   await monitor();
   await tick(config, state);
   assert.match(events.at(-1).data.text, /Восстановлено/);
   await tick(config, state);
-  assert.equal(events.length, 5);
+  assert.equal(events.length, 6);
 });
 test('Missing snapshots do not clear alarms, one blocked chat does not prevent another delivery', async (t) => {
   const { config, events, monitor, dir } = await fixture(t);
@@ -346,6 +359,10 @@ test('Daily report and cloud confirmation are persisted per owner', async (t) =>
     events.filter((e) => e.data.text?.startsWith('Утренний отчёт')).length,
     1,
   );
+  const morning = events.find((e) => e.data.text?.startsWith('Утренний отчёт'))
+    .data.text;
+  assert.match(morning, /^Утренний отчёт · \d{2}\.\d{2}\.\d{4}\n🟢/);
+  assert.match(morning, /Google Drive · \d/);
   assert.equal(events.filter((e) => e.data.text?.startsWith('☁')).length, 1);
   config.reportTime = 'off';
   await tick(config, {});
@@ -371,7 +388,24 @@ test('Server shows measured capacity and shares one filesystem for database and 
   });
   await writeFile(file, JSON.stringify(snapshot));
   await command(config, msg('/server'));
-  assert.match(events.at(-1).data.text, /занято 45 \/ всего 60/);
+  assert.match(
+    events.at(-1).data.text,
+    /Занято 48,32\sГБ из 64,42\sГБ \(75%\)/,
+  );
+  assert.match(events.at(-1).data.text, /Свободно 16,11\sГБ/);
   assert.match(events.at(-1).data.text, /Копии на том же разделе/);
   assert.match(events.at(-1).data.text, /ядер: 4/);
+});
+
+test('Archive list uses decimal units for small and large files', async (t) => {
+  const { config, events, archive } = await fixture(t);
+  const { file } = await archive();
+  for (const [bytes, size] of [
+    [131300, /131,3\sКБ/],
+    [1000000, /1\sМБ/],
+  ]) {
+    await truncate(file, bytes);
+    await command(config, msg('/backups'));
+    assert.match(events.at(-1).data.text, size);
+  }
 });

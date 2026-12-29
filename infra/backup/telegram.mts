@@ -19,10 +19,19 @@ const { fetch, AbortSignal, FormData, Blob } = globalThis;
 const sizes = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 });
 const when = (n: number) =>
   new Date(n).toLocaleString('ru-RU', { timeZone: 'Europe/Minsk' });
+function fileSize(bytes: number) {
+  const units = ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'];
+  let index = 0;
+  while (bytes >= 1000 && index < units.length - 1) {
+    bytes /= 1000;
+    index++;
+  }
+  return sizes.format(bytes) + ' ' + units[index];
+}
 const labels: Record<string, string> = {
   web: 'HTTPS сайта',
   certificate: 'Сертификат HTTPS (до 14 дней или ошибка проверки)',
-  monitor: 'Проверки сервера или внешний носитель недоступны',
+  monitor: 'Нет свежих данных мониторинга',
   readiness: 'Готовность API',
   database: 'PostgreSQL',
   disk: 'Диск БД',
@@ -37,17 +46,17 @@ const labels: Record<string, string> = {
   load: 'Нагрузка',
 };
 const help =
-  'ℹ️ Помощь\nВыберите действие в меню или введите команду.\n/start — главное меню\n/status — состояние системы\n/server — ресурсы сервера\n/health — проверки и журнал\n/backup — создать зашифрованную копию\n/backups — список копий\n/backups <код> — получить копию\n/help — команды';
+  'Помощь\n\nПроверки\n/status — состояние системы\n/server — ресурсы сервера\n/health — диагностика и журнал\n\nРезервные копии\n/backup — создать копию\n/backups — открыть архив\n/backups <код> — получить файл\n\n/start — главное меню\n/help — помощь';
 type Call = (
   method: string,
   data: Record<string, unknown> | InstanceType<typeof FormData>,
 ) => Promise<unknown>;
 const pages = {
   start: 'Главное меню',
-  status: '📊 Состояние системы',
+  status: '📊 Состояние',
   server: '🖥 Ресурсы сервера',
-  backups: '📦 Резервные копии',
-  backup: '💾 Создать бэкап',
+  backups: '📦 Архив копий',
+  backup: '💾 Создать копию',
   health: '🔍 Диагностика',
   help: 'ℹ️ Помощь',
 };
@@ -245,23 +254,9 @@ export async function archives(dir: string, db: string) {
 function capacity(total: unknown, free: unknown) {
   if (typeof total !== 'number' || typeof free !== 'number' || total <= 0)
     return 'нет данных';
-  const used = total - free,
-    pct = Math.round((100 * used) / total),
-    bars = Math.min(8, Math.max(0, Math.round((pct * 8) / 100)));
-  const gib = (n: number) => sizes.format(n / 2 ** 30);
-  return (
-    '▰'.repeat(bars) +
-    '▱'.repeat(8 - bars) +
-    ' ' +
-    pct +
-    '% · занято ' +
-    gib(used) +
-    ' / всего ' +
-    gib(total) +
-    ' ГиБ · свободно ' +
-    gib(free) +
-    ' ГиБ'
-  );
+  const used = total - free;
+  const pct = Math.round((100 * used) / total);
+  return `Занято ${fileSize(used)} из ${fileSize(total)} (${pct}%)\nСвободно ${fileSize(free)}`;
 }
 async function inspect(c: Config) {
   const site = await c.probe();
@@ -286,14 +281,52 @@ async function inspect(c: Config) {
   const metric = (name: string, unit = '%') =>
     typeof m[name] === 'number' ? m[name] + unit : 'нет данных';
   const status = (key: string) => (warnings.includes(key) ? 'ошибка' : 'OK');
-  const checks =
-    warnings.map((k) => labels[k] ?? 'Ошибка проверки').join(', ') ||
-    (site.certificate === null || typeof m.ledger !== 'boolean'
-      ? 'часть данных недоступна'
-      : 'OK');
+  const issues = warnings.map((key) => labels[key] ?? 'Ошибка проверки');
+  if (site.certificate === null)
+    issues.push('Не удалось проверить сертификат HTTPS');
+  if (fresh && typeof m.ledger !== 'boolean')
+    issues.push('Нет данных о сверке учёта');
+  const cloudStale = cloud && Date.now() - cloud > 35 * 86400000;
+  const headline =
+    issues.length || cloudStale
+      ? '⚠️ Требует внимания'
+      : cloud
+        ? '🟢 Система в норме'
+        : 'Нет подтверждения из облака';
+  const summary = [headline, ...issues.map((issue) => '• ' + issue)].join('\n');
+  const services = [
+    site.web && 'сайт',
+    site.certificate && 'HTTPS',
+    fresh && !warnings.includes('readiness') && 'API',
+    fresh && !warnings.includes('database') && 'PostgreSQL',
+    fresh && !warnings.includes('outbox') && 'очередь',
+    fresh &&
+      m.ledger === true &&
+      !warnings.includes('ledger') &&
+      'сверка учёта',
+    'бот',
+  ]
+    .filter(Boolean)
+    .join(', ');
+  const age =
+    typeof m.backupHours === 'number' ? `${m.backupHours} ч назад` : '';
+  const local = !fresh
+    ? 'нет свежих данных'
+    : warnings.includes('backup')
+      ? ['нет свежей копии', age].filter(Boolean).join(' · ')
+      : age || 'свежая копия';
+  const copies = [
+    'Резервные копии',
+    'Локальная · ' + local,
+    'Google Drive · ' +
+      (cloud ? when(cloud) : 'нет подтверждённой копии') +
+      (cloudStale ? ' · давно не обновлялся' : ''),
+  ].join('\n');
   return {
     warnings,
     cloud,
+    summary,
+    copies,
     server:
       '🖥 Ресурсы сервера\n' +
       (fresh
@@ -307,66 +340,32 @@ async function inspect(c: Config) {
             ? 'В пределах порогов'
             : 'Неполные данные'
         : 'Нет свежих данных') +
-      '\nCPU: ' +
+      '\n\nCPU: ' +
       metric('cpuPct') +
-      ' · нагрузка 5 мин: ' +
-      metric('load5', '') +
       ' · ядер: ' +
       metric('cores', '') +
-      '\nRAM свободно: ' +
+      '\nСредняя нагрузка за 5 мин · ' +
+      metric('load5', '') +
+      '\n\nОперативная память · свободно ' +
       metric('freeMemoryPct') +
       '\n' +
       capacity(m.memoryTotal, m.memoryFree) +
-      '\nДиск данных: ' +
+      '\n\nДиск данных\n' +
       capacity(m.diskTotal, m.diskFree) +
       (typeof m.diskDevice === 'number' && m.diskDevice === m.backupDiskDevice
         ? '\nКопии на том же разделе'
-        : '\nКаталог копий: ' + capacity(m.backupDiskTotal, m.backupDiskFree)) +
-      '\nЗамер: ' +
+        : '\n\nДиск копий\n' + capacity(m.backupDiskTotal, m.backupDiskFree)) +
+      '\n\nЗамер: ' +
       (snapshot ? when(snapshot.time) : 'нет данных') +
       '\nВремя работы: ' +
       metric('uptimeHours', ' ч'),
-    status:
-      '📊 Состояние системы\nВеб: ' +
-      status('web') +
-      ' · HTTPS: ' +
-      (site.certificate === null
-        ? 'не удалось проверить'
-        : status('certificate')) +
-      '\n' +
-      (fresh
-        ? 'API: ' +
-          status('readiness') +
-          ' · PostgreSQL: ' +
-          status('database') +
-          '\nОчередь: ' +
-          status('outbox') +
-          ' · копия: ' +
-          status('backup') +
-          ' (' +
-          metric('backupHours', ' ч назад') +
-          ')'
-        : 'Нет свежих данных мониторинга') +
-      '\nНезависимый облачный архив: ' +
-      (cloud
-        ? 'Google Drive · последняя выгрузка ' + when(cloud)
-        : 'нет подтверждённой копии') +
-      (cloud && Date.now() - cloud > 35 * 86400000
-        ? ' · ⚠ давно не обновлялся'
-        : '') +
-      (warnings.includes('cloud') ? ' · ошибка выгрузки' : '') +
-      '\nСверка учёта: ' +
-      (fresh && typeof m.ledger === 'boolean'
-        ? status('ledger')
-        : 'нет данных') +
-      (warnings.includes('daily')
-        ? '\nОшибка ежедневного резервирования'
-        : '') +
-      '\nБот: доступен',
+    status: summary + '\nВ норме · ' + services + '\n\n' + copies,
     health:
-      '🔍 Диагностика\nПроверки: ' +
-      checks +
-      '\nПоследний ответ API: ' +
+      '🔍 Диагностика\n' +
+      (issues.length
+        ? issues.map((issue) => '• ' + issue).join('\n')
+        : 'Проверки пройдены') +
+      '\n\nПоследний ответ API: ' +
       (typeof m.readyAt === 'number' ? when(m.readyAt) : 'нет данных') +
       '\nСверка журнала: ' +
       (fresh && typeof m.ledger === 'boolean'
@@ -396,9 +395,14 @@ async function send(
     await c.call('sendMessage', {
       chat_id: chat,
       text,
-      entities: text.includes('\n')
-        ? [{ type: 'bold', offset: 0, length: text.indexOf('\n') }]
-        : [],
+      entities: Array.from(
+        text.matchAll(/(?:^|(?<=\n\n))[^\n]+(?=\n)/g),
+        (match) => ({
+          type: 'bold',
+          offset: match.index,
+          length: match[0].length,
+        }),
+      ),
       reply_markup: { inline_keyboard: keys },
       protect_content: true,
     });
@@ -449,8 +453,7 @@ async function deliver(
     'caption',
     (entry.scheduled ? 'Плановая копия' : 'Резервная копия') +
       ' · проверена · ' +
-      sizes.format(entry.size / 1048576) +
-      ' МиБ',
+      fileSize(entry.size),
   );
   form.set('document', new Blob([bytes]), entry.name);
   try {
@@ -487,15 +490,11 @@ export async function command(c: Config, u: Update) {
       .call('answerCallbackQuery', { callback_query_id: cb.id })
       .catch(() => {});
   const keys = (page: string): Buttons => [[button('↻ Обновить', page), home]];
-  if (text === '/start') confirmations.get(c)?.delete(chat);
-  if (text === '/start')
-    return send(
-      c,
-      chat,
-      'Добро пожаловать! Здесь можно проверить работу сервера и получить резервную копию.\n\n' +
-        (await inspect(c)).status,
-      menu,
-    );
+  if (text === '/start') {
+    confirmations.get(c)?.delete(chat);
+    const report = await inspect(c);
+    return send(c, chat, report.summary + '\n\n' + report.copies, menu);
+  }
   if (text === '/backup' || (cb && text.startsWith('/confirm:'))) {
     if (
       !Number.isSafeInteger(m.date) ||
@@ -541,22 +540,22 @@ export async function command(c: Config, u: Update) {
       return send(
         c,
         chat,
-        '📦 Локальные зашифрованные копии\nСледующая плановая: ' +
+        '📦 Архив копий\nСледующая плановая · ' +
           when(+next) +
-          '\nTelegram (плановая): ' +
+          '\nTelegram · ' +
           (latest && c.state?.recipients?.[chat]?.sent === latest.name
-            ? 'доставлена'
-            : 'нет подтверждения') +
-          '\nGoogle Drive: ' +
+            ? 'плановая копия доставлена'
+            : 'нет подтверждения плановой копии') +
+          '\nGoogle Drive · ' +
           (report.cloud ? when(report.cloud) : 'нет подтверждения') +
-          '\n\n' +
+          '\n\nЗашифрованные файлы\n' +
           (list
             .map(
               (a) =>
                 when(Number(a.name.slice(c.db.length + 1, c.db.length + 14))) +
                 ' · ' +
-                sizes.format(a.size / 1048576) +
-                ' МиБ · зашифровано\n/backups ' +
+                fileSize(a.size) +
+                '\n/backups ' +
                 a.id,
             )
             .join('\n') || 'Нет копий с контрольной суммой.'),
@@ -700,7 +699,14 @@ export async function tick(c: Config, state: State) {
         ? minutes(clock!) - minutes(c.reportTime)
         : NaN;
       if (elapsed >= 0 && elapsed < 30 && recipient.morning !== day) {
-        await send(c, id, 'Утренний отчёт · ' + day + '\n' + report.status);
+        await send(
+          c,
+          id,
+          'Утренний отчёт · ' +
+            day!.split('-').reverse().join('.') +
+            '\n' +
+            report.status,
+        );
         recipient.morning = day;
       }
       if (report.cloud && report.cloud !== recipient.cloud) {

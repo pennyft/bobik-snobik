@@ -1452,6 +1452,9 @@ button.danger:focus-visible {
 .period-filter .form-actions {
   margin: 0;
 }
+.period-filter label {
+  grid-template-columns: minmax(0, 1fr);
+}
 @media (max-width: 767px) {
   .period-filter .form-fields {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1720,6 +1723,9 @@ body:has(dialog[open]) {
   font-size: 18px;
   flex: 1;
   min-width: 0;
+}
+.menu-sheet > div {
+  gap: 8px;
 }
 .sheet .list-search {
   max-width: none;
@@ -2859,8 +2865,8 @@ td[data-label='Остаток'] strong {
     font-size: 14px;
   }
 }
-@media (max-width: 359px) {
-  .period-filter .form-fields:has(.shipment-buyer) {
+@media (max-width: 480px) {
+  .period-filter .form-fields {
     grid-template-columns: minmax(0, 1fr);
   }
 }
