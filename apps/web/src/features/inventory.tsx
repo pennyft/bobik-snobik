@@ -1413,6 +1413,7 @@ export function useCorrectionIntent() {
   return state?.intent?.mode === 'corrections' ? state.intent : undefined;
 }
 const savingDraftLabel = 'Сохранение…';
+const autosavingDraftLabel = 'Автосохранение…';
 const draftTime = new Intl.DateTimeFormat('ru-RU', {
   timeZone: 'Europe/Minsk',
   hour: '2-digit',
@@ -1651,7 +1652,10 @@ export function PostingForm({
       return false;
     }
     if (manual) closing.current = true;
-    if (source === 'draft') changed.current = true;
+    if (source === 'draft') {
+      changed.current = true;
+      setDraftStatus(autosavingDraftLabel);
+    }
     const request = ++lastSave.current;
     const state = manual ? 'draft' : source;
     if (manual) setDraftStatus(savingDraftLabel);
@@ -2120,7 +2124,11 @@ export function PostingForm({
       ) : (
         draftStatus && (
           <p
-            className={saving ? 'draft-saved' : undefined}
+            className={
+              saving || draftStatus === autosavingDraftLabel
+                ? 'draft-saved'
+                : undefined
+            }
             role={draftStatus === storageFailure ? 'alert' : 'status'}
           >
             {saving ? 'Сохранение на устройстве…' : draftStatus}

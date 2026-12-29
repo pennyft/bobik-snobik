@@ -524,7 +524,14 @@ test('отгружает две фасовки, списывает, показы
   const secondId = await second.inputValue();
   await page.getByLabel('Количество пачек 2').fill('10');
   await expect(page.getByText('Итого 1,05 кг')).toBeVisible();
+  await expect(page.locator('.draft-saved time')).toBeVisible();
   await page.reload();
+  await expect(page.getByRole('combobox', { name: 'Товар 1' })).toHaveValue(
+    firstId,
+  );
+  await expect(second).toHaveValue(secondId);
+  await expect(page.getByLabel('Количество пачек 1')).toHaveValue('1');
+  await expect(page.getByLabel('Количество пачек 2')).toHaveValue('10');
   await expect(page.getByText('Итого 1,05 кг')).toBeVisible();
   await expect(page.getByText(/В наличии: 10 пач/)).toBeVisible();
   await page.getByRole('button', { name: 'Проверить данные' }).click();
