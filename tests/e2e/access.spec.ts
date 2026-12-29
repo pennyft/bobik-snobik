@@ -724,6 +724,8 @@ test('показывает кабинеты по ролям и сохраняе�
     });
     try {
       const target = await context.newPage();
+      // Report the blocked action before the overall timeout reaches context.close().
+      target.setDefaultTimeout(12_000);
       await signIn(target, login, temporaryPassword);
       await target.getByLabel('Текущий пароль').fill(temporaryPassword);
       await target
@@ -762,7 +764,8 @@ test('показывает кабинеты по ролям и сохраняе�
           expect(start!.y + start!.height).toBeLessThan(end!.y);
           expect(end!.x + end!.width).toBeLessThan(card!.x + card!.width);
         }
-        await target.getByRole('button', { name: 'Ещё' }).tap();
+        const more = target.getByRole('button', { name: 'Ещё' });
+        await more.tap();
         const menu = target.getByRole('dialog', { name: 'Ещё' });
         await expect(menu.getByRole('heading')).toBeFocused();
         await target.keyboard.press('Tab');
@@ -771,6 +774,7 @@ test('показывает кабинеты по ролям и сохраняе�
         ).toBeFocused();
         await target.keyboard.press('Escape');
         await expect(menu).toBeHidden();
+        await expect(more).toHaveAttribute('aria-expanded', 'false');
         await target.setViewportSize({ width: 320, height: 740 });
         await section(target, 'Главная');
         await target
