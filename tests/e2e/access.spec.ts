@@ -1557,7 +1557,13 @@ test('Фасовка нескольких товаров, офлайн-черн�
   const large: string = (await create('admin/skus', skuData(500))).id;
   await page.goto('/product-batches');
   await page.getByRole('link', { name: 'Вымя сушёное', exact: true }).click();
-  await page.getByRole('link', { name: 'Фасовать', exact: true }).click();
+  await expect(
+    page.getByRole('heading', { name: 'Вымя сушёное', exact: true }),
+  ).toBeVisible();
+  await page
+    .locator('.batch-summary')
+    .getByRole('link', { name: 'Фасовать', exact: true })
+    .click();
   await expect(
     page.getByRole('combobox', { name: 'Сушёная продукция 1' }),
   ).toHaveValue(product.id);
