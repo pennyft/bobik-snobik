@@ -76,7 +76,7 @@ async function fixture(t) {
       }),
     );
   await monitor();
-  const archive = async (scheduled = false) => {
+  const archive = async (scheduled = false, createdAt = Date.now()) => {
     const iv = randomBytes(12);
     const cipher = createCipheriv('aes-256-gcm', randomBytes(32), iv);
     const bytes = Buffer.concat([
@@ -85,7 +85,7 @@ async function fixture(t) {
       cipher.final(),
       cipher.getAuthTag(),
     ]);
-    const name = 'bobik-' + Date.now() + '-0123456789.backup';
+    const name = 'bobik-' + createdAt + '-0123456789.backup';
     const sha256 = createHash('sha256').update(bytes).digest('hex');
     const file = join(dir, name);
     await writeFile(file, bytes);
@@ -162,7 +162,10 @@ test('Concurrent requests produce a single job and wait for the actual result', 
 });
 test('Send only verified archives from the managed database, detect changes', async (t) => {
   const { config, events, dir, archive } = await fixture(t);
-  const { file, bytes } = await archive();
+  const { file, bytes } = await archive(
+    false,
+    Date.parse('2026-12-28T22:15:00Z'),
+  );
   await writeFile(
     join(dir, 'bobik-1234567891234-1234567890.backup'),
     randomBytes(60),
@@ -174,9 +177,9 @@ test('Send only verified archives from the managed database, detect changes', as
   await command(config, msg('/backups 0123456789'));
   const document = events.at(-1);
   assert.equal(document.method, 'sendDocument');
-  assert.match(
+  assert.equal(
     document.data.get('caption'),
-    new RegExp(bytes.length + '\\sБ$'),
+    `Резервная копия · проверена · ${bytes.length}\u00a0Б\nСоздана 29.12.2026, 01:15:00 (Минск)`,
   );
   assert.deepEqual(
     Buffer.from(await document.data.get('document').arrayBuffer()),
@@ -192,7 +195,10 @@ test('Send only verified archives from the managed database, detect changes', as
 });
 test('Scheduled delivery failure keeps the external copy and reports the fallback once', async (t) => {
   const { config, events, archive } = await fixture(t);
-  const { file, bytes } = await archive(true);
+  const { file, bytes } = await archive(
+    true,
+    Date.parse('2026-12-30T01:15:00Z'),
+  );
   const call = config.call;
   config.call = async (method, data) => {
     if (method === 'sendDocument') throw Error('mock error');
@@ -207,6 +213,10 @@ test('Scheduled delivery failure keeps the external copy and reports the fallbac
   state.recipients[chat].attempt = 0;
   await tick(config, state);
   assert.equal(events.at(-1).method, 'sendDocument');
+  assert.match(
+    events.at(-1).data.get('caption'),
+    /^Плановая копия.*\nСоздана 30\.12\.2026, 04:15:00 \(Минск\)$/,
+  );
   assert.deepEqual(await readFile(file), bytes);
 });
 test('Service health, alarm deduplication, recovery and offline Telegram', async (t) => {

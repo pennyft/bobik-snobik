@@ -94,6 +94,7 @@ type Queue = { id: string; chat: number };
 type Archive = {
   id: string;
   name: string;
+  createdAt: number;
   size: number;
   sha256: string;
   scheduled: boolean;
@@ -214,14 +215,16 @@ export async function enqueue(queue: string, chat: number) {
 }
 export async function archives(dir: string, db: string) {
   if (!/^[a-zA-Z0-9_]+$/.test(db)) throw Error('Database name');
-  const pattern = new RegExp('^' + db + '-[0-9]{13}-([a-f0-9]{10})[.]backup$');
+  const pattern = new RegExp(
+    '^' + db + '-([0-9]{13})-([a-f0-9]{10})[.]backup$',
+  );
   const entries: Archive[] = [];
   for (const item of (await readdir(dir, { withFileTypes: true })).sort(
     (a, b) => b.name.localeCompare(a.name),
   )) {
     const name = item.name;
-    const id = pattern.exec(name)?.[1];
-    if (!id || !item.isFile()) continue;
+    const [, timestamp, id] = pattern.exec(name) ?? [];
+    if (!timestamp || !id || !item.isFile()) continue;
     try {
       const file = await open(
         join(dir, name),
@@ -237,6 +240,7 @@ export async function archives(dir: string, db: string) {
         entries.push({
           id,
           name,
+          createdAt: Number(timestamp),
           size: info.size,
           sha256: manifest.sha256,
           scheduled: manifest.scheduled === true,
@@ -453,7 +457,10 @@ async function deliver(
     'caption',
     (entry.scheduled ? 'Плановая копия' : 'Резервная копия') +
       ' · проверена · ' +
-      fileSize(entry.size),
+      fileSize(entry.size) +
+      '\nСоздана ' +
+      when(entry.createdAt) +
+      ' (Минск)',
   );
   form.set('document', new Blob([bytes]), entry.name);
   try {
@@ -552,7 +559,7 @@ export async function command(c: Config, u: Update) {
           (list
             .map(
               (a) =>
-                when(Number(a.name.slice(c.db.length + 1, c.db.length + 14))) +
+                when(a.createdAt) +
                 ' · ' +
                 fileSize(a.size) +
                 '\n/backups ' +
@@ -561,11 +568,7 @@ export async function command(c: Config, u: Update) {
             .join('\n') || 'Нет копий с контрольной суммой.'),
         [
           ...list.map((a) => [
-            button(
-              'Получить · ' +
-                when(Number(a.name.slice(c.db.length + 1, c.db.length + 14))),
-              'backups ' + a.id,
-            ),
+            button('Получить · ' + when(a.createdAt), 'backups ' + a.id),
           ]),
           ...keys('backups'),
         ],
