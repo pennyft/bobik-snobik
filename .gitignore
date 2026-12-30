@@ -48,5 +48,6 @@ temp/
 *~
 playwright-report/
 test-results/
+/.agents/
 .DS_Store
 Thumbs.db
